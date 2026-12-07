@@ -1,0 +1,27 @@
+[package]
+name = "xtask"
+# Heredada del manifiesto raíz: la versión se declara una sola vez.
+version.workspace = true
+edition = "2021"
+rust-version = "1.95"
+description = "Tareas del proyecto CeltDV: regenerar el icono y crear y probar el paquete portable."
+authors = ["celtidcs <261796974+celtidcs@users.noreply.github.com>"]
+license = "GPL-3.0-or-later"
+publish = false
+
+[dependencies]
+# El propio programa: icono, configuración, instalador verificado y
+# descargador HTTPS. Así el paquete lleva exactamente lo que instalaría
+# CeltDV.
+celtdv = { path = ".." }
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
+serde_json = "1"
+sha2 = "0.10"
+# Paquete de Windows (zip) y de Linux (tar.gz).
+zip = { version = "9", default-features = false, features = ["deflate"] }
+tar = { version = "0.4", default-features = false }
+flate2 = "1"
+
+[dev-dependencies]
+tempfile = "3"

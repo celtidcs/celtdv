@@ -1,0 +1,8 @@
+# Compilaciones de Cargo.
+target/
+
+# Datos y configuración portables que crea el programa al ejecutarse junto
+# al binario (por si se ejecuta desde la raíz del proyecto).
+celtdv-datos/
+celtdv.toml
+celtdv-inspeccion/

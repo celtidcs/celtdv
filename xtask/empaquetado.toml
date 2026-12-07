@@ -1,0 +1,30 @@
+# Licencias de los componentes que viajan en el paquete portable de CeltDV.
+# Cada texto se descarga de la fuente oficial del proyecto y se guarda en
+# celtdv-datos/licencias/<archivo>.
+
+# yt-dlp: dominio público (The Unlicense).
+[[licencias]]
+archivo = "yt-dlp-LICENSE.txt"
+url = "https://raw.githubusercontent.com/yt-dlp/yt-dlp/master/LICENSE"
+
+# ffmpeg: variante «gpl» de BtbN/FFmpeg-Builds, que «incluye todas las
+# dependencias, también las que exigen la GPL completa»
+# (https://github.com/BtbN/FFmpeg-Builds). Su README no dice qué versión de
+# la GPL: se incluyen la nota de licencias de FFmpeg y los textos de la GPL 2
+# y 3 publicados por la FSF.
+[[licencias]]
+archivo = "ffmpeg-LICENSE.md"
+url = "https://raw.githubusercontent.com/FFmpeg/FFmpeg/master/LICENSE.md"
+
+[[licencias]]
+archivo = "ffmpeg-GPL-2.0.txt"
+url = "https://www.gnu.org/licenses/old-licenses/gpl-2.0.txt"
+
+[[licencias]]
+archivo = "ffmpeg-GPL-3.0.txt"
+url = "https://www.gnu.org/licenses/gpl-3.0.txt"
+
+# deno: licencia MIT.
+[[licencias]]
+archivo = "deno-LICENSE.md"
+url = "https://raw.githubusercontent.com/denoland/deno/main/LICENSE.md"

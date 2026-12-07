@@ -1,0 +1,11 @@
+{
+  "_type": "playlist",
+  "id": "PLejemplo",
+  "title": "Lista de ejemplo",
+  "entries": [
+    {"_type": "url", "ie_key": "Youtube", "id": "aaa", "url": "https://www.youtube.com/watch?v=aaa", "title": "Primero"},
+    {"_type": "url", "ie_key": "Youtube", "id": "bbb", "url": "https://www.youtube.com/watch?v=bbb", "title": null},
+    {"_type": "url", "ie_key": "Youtube", "id": "ccc", "url": "ccc", "title": "Sin URL completa"},
+    {"_type": "url", "ie_key": "Youtube", "id": "ddd", "url": "https://www.youtube.com/watch?v=ddd", "title": "Cuarto"}
+  ]
+}

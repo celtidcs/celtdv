@@ -1,0 +1,112 @@
+# Configuración de CeltDV.
+#
+# CeltDV es portable: este archivo vive junto al ejecutable y, si falta,
+# el programa lo vuelve a crear con estos mismos valores por defecto.
+# Todas las carpetas se crean junto al ejecutable; nunca en APPDATA, HOME
+# ni XDG, y el programa no modifica el PATH del sistema.
+
+[general]
+# Segundos máximos para establecer la conexión con un servidor.
+segundos_espera_conexion = 30
+# Segundos máximos para descargar un paquete completo (el de ffmpeg para
+# Windows pesa unos 190 MB).
+segundos_espera_total_paquete = 1800
+# Tamaño máximo aceptado por paquete descargado, en megabytes. Protege el
+# disco frente a respuestas anómalas; el paquete mayor (ffmpeg para Windows)
+# ronda los 190 MB.
+megabytes_maximos_por_paquete = 400
+# Carpeta de destino propuesta al abrir el programa. Vacía significa la
+# carpeta «Descargas» del usuario (solo se propone; el programa no guarda
+# allí nada suyo).
+carpeta_destino_inicial = ""
+
+[carpetas]
+# Nombres de las carpetas, relativas a la carpeta del ejecutable. Cada valor
+# debe ser un solo nombre, sin separadores ni «..».
+datos = "celtdv-datos"
+# Dentro de «datos»:
+binarios = "bin"
+cache_ytdlp = "cache-yt-dlp"
+cache_deno = "cache-deno"
+temporales = "tmp"
+registro = "registro"
+# Caché de sombreadores del controlador gráfico Mesa (Linux), para que no
+# escriba en ~/.cache.
+cache_graficos = "cache-graficos"
+
+# ---------------------------------------------------------------------------
+# Componentes externos y su actualización automática.
+#
+# Al arrancar (en segundo plano) y con el botón «Buscar actualizaciones», se
+# consulta la API oficial de publicaciones de GitHub de cada componente
+# (https://docs.github.com/rest/releases/releases#list-releases). Se elige la
+# publicación más reciente, que no sea borrador ni previa, cuya etiqueta
+# empiece por «prefijo_etiqueta» y que contenga un archivo que encaje con el
+# patrón de la plataforma («*» equivale a cualquier texto; solo se admite uno).
+#
+# Seguridad: el archivo se descarga de «base_descargas»/<etiqueta>/<archivo>
+# y se verifica con la huella sha256 de la lista oficial de huellas publicada
+# en esa misma publicación («archivo_huellas»; «{archivo}» se sustituye por el
+# nombre del archivo). Si la huella no coincide o falta en la lista, el
+# archivo se borra y no se instala.
+#
+# «formato_huellas»: «sha256sum» (líneas «huella  nombre») o «huella_unica»
+# (la lista trae una sola huella, como las de deno).
+# «horas_entre_comprobaciones»: intervalo mínimo entre dos comprobaciones
+# automáticas; el botón de la interfaz no lo respeta.
+# ---------------------------------------------------------------------------
+
+# yt-dlp. Huellas: SHA2-256SUMS de cada publicación (p. ej.
+# https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.06/SHA2-256SUMS).
+[componentes.yt_dlp]
+api_releases = "https://api.github.com/repos/yt-dlp/yt-dlp/releases?per_page=10"
+base_descargas = "https://github.com/yt-dlp/yt-dlp/releases/download"
+prefijo_etiqueta = ""
+archivo_huellas = "SHA2-256SUMS"
+formato_huellas = "sha256sum"
+horas_entre_comprobaciones = 24
+archivo_windows = "yt-dlp.exe"
+archivo_linux = "yt-dlp_linux"
+
+# ffmpeg: compilaciones estáticas GPL diarias de BtbN/FFmpeg-Builds, rama 8.1
+# (para cambiar de rama, cambia «8.1» en los dos patrones). Huellas:
+# checksums.sha256 de cada publicación (p. ej.
+# https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-12-03-12-48/checksums.sha256).
+# 720 horas = 30 días.
+[componentes.ffmpeg]
+api_releases = "https://api.github.com/repos/BtbN/FFmpeg-Builds/releases?per_page=10"
+base_descargas = "https://github.com/BtbN/FFmpeg-Builds/releases/download"
+prefijo_etiqueta = "autobuild-"
+archivo_huellas = "checksums.sha256"
+formato_huellas = "sha256sum"
+horas_entre_comprobaciones = 720
+archivo_windows = "ffmpeg-n8.1*-win64-gpl-8.1.zip"
+archivo_linux = "ffmpeg-n8.1*-linux64-gpl-8.1.tar.xz"
+
+# deno: motor de JavaScript que yt-dlp necesita para resolver los retos de
+# YouTube (https://github.com/yt-dlp/yt-dlp/wiki/EJS). Huellas: un archivo
+# «.sha256sum» por paquete (p. ej.
+# https://github.com/denoland/deno/releases/download/v2.9.8/deno-x86_64-unknown-linux-gnu.zip.sha256sum).
+# 720 horas = 30 días.
+[componentes.deno]
+api_releases = "https://api.github.com/repos/denoland/deno/releases?per_page=10"
+base_descargas = "https://github.com/denoland/deno/releases/download"
+prefijo_etiqueta = "v"
+archivo_huellas = "{archivo}.sha256sum"
+formato_huellas = "huella_unica"
+horas_entre_comprobaciones = 720
+archivo_windows = "deno-x86_64-pc-windows-msvc.zip"
+archivo_linux = "deno-x86_64-unknown-linux-gnu.zip"
+
+# Aviso de versión nueva de CeltDV: al arrancar, el programa pregunta una vez
+# a la API de GitHub por la última versión publicada en su repositorio y, si
+# es más nueva, muestra un aviso discreto con un enlace (no descarga ni
+# instala nada). Pon «comprobar_version_nueva = false» para desactivarlo.
+# Los ajustes admiten además url_api, url_web, segundos_de_espera y
+# limite_de_respuesta_en_bytes (por defecto https://api.github.com,
+# https://github.com, 10 segundos y 1048576 bytes).
+[aviso_de_version]
+comprobar_version_nueva = true
+
+[aviso_de_version.ajustes_de_version]
+repositorio = "celtidcs/celtdv"

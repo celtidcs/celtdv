@@ -1,0 +1,3 @@
+# Alias de las tareas del proyecto, escritas en Rust (crate xtask).
+[alias]
+xtask = "run --quiet --package xtask --"

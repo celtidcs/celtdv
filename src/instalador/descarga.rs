@@ -1,0 +1,33 @@
+//! Descarga de paquetes por HTTPS.
+//!
+//! [`FuenteDePaquetes`] es la abstracción que usa el instalador; en
+//! producción se usa el descargador HTTPS de
+//! [`crate::aviso_de_version::descarga_https`] y en las pruebas una fuente
+//! simulada sin red.
+
+use std::io::Write;
+
+use crate::config::UrlHttps;
+use crate::errores::Resultado;
+
+/// Avance de una descarga: bytes recibidos y total anunciado si se conoce.
+pub type AvisoProgreso<'a> = &'a mut dyn FnMut(u64, Option<u64>);
+
+/// Origen de los paquetes. Escribe el contenido de una dirección en un
+/// destino e informa del avance.
+pub trait FuenteDePaquetes {
+    /// Descarga `url` en `destino`.
+    ///
+    /// # Devuelve
+    /// Los bytes escritos.
+    ///
+    /// # Errores
+    /// [`crate::errores::Error::Red`], `RespuestaHttp`,
+    /// `PaqueteDemasiadoGrande` o `EscribirDescarga`.
+    fn descargar(
+        &self,
+        url: &UrlHttps,
+        destino: &mut dyn Write,
+        progreso: AvisoProgreso<'_>,
+    ) -> Resultado<u64>;
+}
