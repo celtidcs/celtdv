@@ -37,8 +37,11 @@ pub enum MotivoInvalidez {
     /// Un patrón o nombre de archivo no es un nombre simple o tiene más de
     /// un comodín.
     PatronNoValido,
-    /// Un nombre que llega de la API de publicaciones no es un nombre simple.
+    /// Un nombre que llega de GitHub (etiqueta o archivo de la lista de
+    /// huellas) no es un nombre simple.
     NombreRemotoNoValido,
+    /// La página de la última publicación no termina en `/releases/latest`.
+    PaginaUltimaNoValida,
 }
 
 /// Causa por la que la carpeta de destino no vale.
@@ -110,6 +113,24 @@ pub enum Error {
     /// Ninguna publicación reciente tiene un archivo que encaje con el
     /// patrón configurado.
     SinPublicacionCompatible { url: String, patron: String },
+    /// La firma de la lista oficial de huellas no es válida. No se instala.
+    FirmaNoValida {
+        lista: String,
+        motivo: crate::instalador::firma::lector::FalloDeFirma,
+    },
+    /// El binario nuevo dice una versión distinta de la etiqueta de la
+    /// publicación que se pidió. No se instala.
+    VersionDistinta {
+        programa: PathBuf,
+        esperada: String,
+        obtenida: String,
+    },
+    /// La página de la última publicación no redirige a una publicación de
+    /// su repositorio.
+    RedireccionNoValida {
+        url: String,
+        destino: Option<String>,
+    },
     /// El archivo comprimido está dañado o no se puede leer.
     ArchivoComprimido { ruta: PathBuf, detalle: String },
     /// Al paquete le falta un binario que debería contener.
@@ -118,6 +139,11 @@ pub enum Error {
     LanzarProceso {
         programa: PathBuf,
         origen: io::Error,
+    },
+    /// No hay ningún programa para abrir la carpeta en el explorador.
+    SinExploradorDeArchivos {
+        carpeta: PathBuf,
+        probados: Vec<String>,
     },
     /// El archivo de historial está dañado o es de otra versión.
     HistorialDanado { ruta: PathBuf, detalle: String },
@@ -133,6 +159,8 @@ pub enum Error {
     ProcesoFallido {
         programa: PathBuf,
         codigo: Option<i32>,
+        /// Última línea de error que escribió el programa, si escribió alguna.
+        ultimo_error: Option<String>,
     },
 }
 
@@ -145,6 +173,7 @@ impl Error {
         match self {
             Error::ProcesoFallido { .. }
             | Error::LanzarProceso { .. }
+            | Error::SinExploradorDeArchivos { .. }
             | Error::Cancelada
             | Error::DescargaEnCurso
             | Error::NadaQueDescargar

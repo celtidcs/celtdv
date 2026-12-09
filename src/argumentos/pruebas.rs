@@ -271,3 +271,29 @@ fn las_opciones_extra_van_antes_de_la_url() {
         construir(&peticion(Formato::Audio), &herramientas())
     );
 }
+
+#[test]
+fn el_aviso_de_print_to_file_es_una_linea_interna() {
+    let h = herramientas();
+    let linea = format!(
+        "[info] Writing '%(filepath)s' to: {}\n",
+        h.archivo_rutas_finales.display()
+    );
+    assert!(es_linea_interna(&linea, &h.archivo_rutas_finales));
+}
+
+#[test]
+fn las_demas_lineas_no_son_internas() {
+    let h = herramientas();
+    for linea in [
+        "[download] 100% of 7.39MiB in 00:00:01",
+        "[info] Writing video subtitles to: video.es.vtt",
+        "[info] Writing '%(filepath)s' to: otro-archivo.txt",
+        "[download] Destination: rutas.txt",
+    ] {
+        assert!(
+            !es_linea_interna(linea, &h.archivo_rutas_finales),
+            "{linea}"
+        );
+    }
+}

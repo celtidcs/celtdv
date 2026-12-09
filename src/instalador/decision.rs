@@ -34,14 +34,43 @@ pub fn toca_comprobar(
     }
 }
 
-/// Indica si la versión disponible sustituye a la instalada: solo si no hay
-/// ninguna instalada o si la disponible es estrictamente posterior (nunca se
-/// vuelve a una versión anterior).
-pub fn hay_que_actualizar(instalada: Option<&str>, disponible: &str) -> bool {
-    match instalada {
-        None => true,
-        Some(actual) => comparar_versiones(disponible, actual) == Ordering::Greater,
+/// Indica si la versión disponible sustituye a la instalada: si no hay
+/// ninguna instalada, si la disponible es estrictamente posterior o si, con
+/// la misma etiqueta, la huella oficial ha cambiado (ffmpeg publica siempre
+/// con la etiqueta `latest`). Nunca se vuelve a una versión anterior.
+///
+/// # Parámetros
+/// - `instalada`: etiqueta y huella sha256 de lo instalado, si lo hay.
+/// - `disponible`: etiqueta de la última publicación.
+/// - `huella_disponible`: su huella sha256 oficial.
+pub fn hay_que_actualizar(
+    instalada: Option<(&str, Option<&str>)>,
+    disponible: &str,
+    huella_disponible: &str,
+) -> bool {
+    let Some((actual, huella_actual)) = instalada else {
+        return true;
+    };
+    match comparar_versiones(disponible, actual) {
+        Ordering::Greater => true,
+        Ordering::Equal => huella_actual != Some(huella_disponible),
+        Ordering::Less => false,
     }
+}
+
+/// Indica si la versión disponible es estrictamente posterior a la
+/// instalada, o si no hay ninguna instalada. Es la regla de los componentes
+/// con lista firmada: nunca se instala la misma versión otra vez ni una
+/// anterior.
+pub fn es_posterior(instalada: Option<&str>, disponible: &str) -> bool {
+    instalada.is_none_or(|actual| comparar_versiones(disponible, actual) == Ordering::Greater)
+}
+
+/// Indica si lo que escribe `--version` es exactamente `etiqueta`, sin los
+/// espacios y saltos de línea de los extremos (yt-dlp escribe su versión,
+/// que es la etiqueta de su publicación, y un salto de línea).
+pub fn version_coincide(salida: &str, etiqueta: &str) -> bool {
+    salida.trim() == etiqueta
 }
 
 /// Compara dos etiquetas de versión tramo a tramo: las cifras se comparan

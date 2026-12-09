@@ -41,11 +41,27 @@ fn reloj_hacia_atras_obliga_a_comprobar() {
 
 #[test]
 fn solo_se_actualiza_a_una_version_posterior() {
-    assert!(hay_que_actualizar(None, "2026.12.06"));
-    assert!(hay_que_actualizar(Some("2026.11.30"), "2026.12.06"));
-    assert!(!hay_que_actualizar(Some("2026.12.06"), "2026.12.06"));
-    assert!(!hay_que_actualizar(Some("2026.12.06"), "2026.11.30"));
-    assert!(hay_que_actualizar(Some("2026.12.06"), "2026.12.06.1"));
+    assert!(hay_que_actualizar(None, "2026.12.06", H1));
+    assert!(hay_que_actualizar(
+        Some(("2026.11.30", Some(H1))),
+        "2026.12.06",
+        H1
+    ));
+    assert!(!hay_que_actualizar(
+        Some(("2026.12.06", Some(H1))),
+        "2026.12.06",
+        H1
+    ));
+    assert!(!hay_que_actualizar(
+        Some(("2026.12.06", Some(H1))),
+        "2026.11.30",
+        H2
+    ));
+    assert!(hay_que_actualizar(
+        Some(("2026.12.06", Some(H1))),
+        "2026.12.06.1",
+        H1
+    ));
 }
 
 #[test]
@@ -56,4 +72,46 @@ fn las_cifras_se_comparan_como_numeros() {
         Ordering::Greater
     );
     assert_eq!(comparar_versiones("v2.9.8", "v2.9.8"), Ordering::Equal);
+}
+
+/// Dos huellas sha256 cualesquiera, distintas.
+const H1: &str = "ac8abef21e2c2a6a341cff7969b05497aad40390b22beb5ab1bd1cdcf8792df5";
+const H2: &str = "babeaad74de6d6457ea026b3934fff8de57e0d65a353d93895957af07c427046";
+
+#[test]
+fn la_misma_etiqueta_con_otra_huella_se_actualiza() {
+    assert!(hay_que_actualizar(Some(("latest", Some(H1))), "latest", H2));
+    assert!(hay_que_actualizar(Some(("latest", None)), "latest", H2));
+    assert!(!hay_que_actualizar(
+        Some(("latest", Some(H2))),
+        "latest",
+        H2
+    ));
+}
+
+#[test]
+fn una_version_anterior_no_se_instala_aunque_cambie_la_huella() {
+    assert!(!hay_que_actualizar(
+        Some(("2026.12.06", Some(H1))),
+        "2026.11.30",
+        H2
+    ));
+}
+
+#[test]
+fn con_lista_firmada_solo_vale_una_version_estrictamente_posterior() {
+    assert!(es_posterior(None, "2026.12.06"));
+    assert!(es_posterior(Some("2026.11.30"), "2026.12.06"));
+    assert!(es_posterior(Some("2026.12.06"), "2026.12.06.1"));
+    assert!(!es_posterior(Some("2026.12.06"), "2026.12.06"));
+    assert!(!es_posterior(Some("2026.12.06"), "2026.11.30"));
+}
+
+#[test]
+fn la_version_del_binario_tiene_que_ser_la_etiqueta_pedida() {
+    assert!(version_coincide("2026.12.06\n", "2026.12.06"));
+    assert!(version_coincide("  2026.12.06\r\n", "2026.12.06"));
+    assert!(!version_coincide("2026.11.30\n", "2026.12.06"));
+    assert!(!version_coincide("2026.12.06.1\n", "2026.12.06"));
+    assert!(!version_coincide("", "2026.12.06"));
 }

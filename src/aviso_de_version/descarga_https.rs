@@ -21,8 +21,14 @@ const TAMANO_BUFER_DESCARGA: usize = 64 * 1024;
 /// y tamaño máximo de la configuración.
 pub struct DescargadorHttps {
     agente: ureq::Agent,
+    agente_sin_redirecciones: ureq::Agent,
     limite_bytes: u64,
 }
+
+/// Redirecciones que sigue el agente que solo lee una redirección: ninguna.
+/// Con cero, ureq devuelve la respuesta 3xx tal cual
+/// (https://docs.rs/ureq/3.5.2/ureq/config/struct.ConfigBuilder.html#method.max_redirects).
+const SIN_REDIRECCIONES: u32 = 0;
 
 impl DescargadorHttps {
     /// Crea el descargador con los tiempos y el límite de la configuración.
@@ -34,19 +40,24 @@ impl DescargadorHttps {
                 // No ocurre con el nombre constante, que una prueba vigila.
                 Err(_) => cabecera_de_usuario_para(None),
             };
-        let configuracion = ureq::Agent::config_builder()
-            .proxy(proxy_del_sistema())
-            .https_only(true)
-            .timeout_connect(Some(Duration::from_secs(
-                general.segundos_espera_conexion.get(),
-            )))
-            .timeout_global(Some(Duration::from_secs(
-                general.segundos_espera_total_paquete.get(),
-            )))
-            .user_agent(cabecera)
-            .build();
+        let configuracion = || {
+            ureq::Agent::config_builder()
+                .proxy(proxy_del_sistema())
+                .https_only(true)
+                .timeout_connect(Some(Duration::from_secs(
+                    general.segundos_espera_conexion.get(),
+                )))
+                .timeout_global(Some(Duration::from_secs(
+                    general.segundos_espera_total_paquete.get(),
+                )))
+                .user_agent(cabecera.clone())
+        };
         Self {
-            agente: configuracion.into(),
+            agente: configuracion().build().into(),
+            agente_sin_redirecciones: configuracion()
+                .max_redirects(SIN_REDIRECCIONES)
+                .build()
+                .into(),
             limite_bytes: general.bytes_maximos_por_paquete(),
         }
     }
@@ -67,13 +78,11 @@ impl FuenteDePaquetes for DescargadorHttps {
         progreso: AvisoProgreso<'_>,
     ) -> Resultado<u64> {
         let texto_url = url.como_texto();
-        let mut respuesta = self.agente.get(texto_url).call().map_err(|e| match e {
-            ureq::Error::StatusCode(estado) => Error::RespuestaHttp {
-                url: texto_url.to_string(),
-                estado,
-            },
-            otro => error_red(texto_url, &otro),
-        })?;
+        let mut respuesta = self
+            .agente
+            .get(texto_url)
+            .call()
+            .map_err(|e| error_de_peticion(texto_url, e))?;
         let total = respuesta.body().content_length();
         if total.is_some_and(|t| t > self.limite_bytes) {
             return Err(self.demasiado_grande(url));
@@ -107,6 +116,40 @@ impl FuenteDePaquetes for DescargadorHttps {
             progreso(recibidos, total);
         }
         Ok(recibidos)
+    }
+
+    fn redireccion(&self, url: &UrlHttps) -> Resultado<Option<String>> {
+        self.redireccion_real(url)
+    }
+}
+
+impl DescargadorHttps {
+    fn redireccion_real(&self, url: &UrlHttps) -> Resultado<Option<String>> {
+        let texto_url = url.como_texto();
+        let respuesta = self
+            .agente_sin_redirecciones
+            .get(texto_url)
+            .call()
+            .map_err(|e| error_de_peticion(texto_url, e))?;
+        if !respuesta.status().is_redirection() {
+            return Ok(None);
+        }
+        Ok(respuesta
+            .headers()
+            .get(ureq::http::header::LOCATION)
+            .and_then(|destino| destino.to_str().ok())
+            .map(str::to_string))
+    }
+}
+
+/// Traduce un error de ureq: estado HTTP de error o fallo de red.
+fn error_de_peticion(url: &str, error: ureq::Error) -> Error {
+    match error {
+        ureq::Error::StatusCode(estado) => Error::RespuestaHttp {
+            url: url.to_string(),
+            estado,
+        },
+        otro => error_red(url, &otro),
     }
 }
 

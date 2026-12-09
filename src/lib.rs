@@ -33,6 +33,7 @@
 //! - [`textos`]: todos los textos visibles.
 //! - [`errores`]: errores tipados.
 //! - [`ui`]: interfaz egui.
+//! - [`ventana_fallida`]: aviso cuando la ventana no se puede abrir.
 
 pub mod argumentos;
 pub mod aviso_de_version;
@@ -55,6 +56,7 @@ pub mod rutas;
 pub mod servicio;
 pub mod textos;
 pub mod ui;
+pub mod ventana_fallida;
 
 /// Versión del programa: la del manifiesto raíz (`[workspace.package]`).
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

@@ -8,6 +8,10 @@
 //! Los valores se validan al leerlos (frontera del sistema): huellas sha256
 //! bien formadas, direcciones `https://`, nombres de carpeta simples y
 //! tiempos positivos. El resto del programa recibe valores ya válidos.
+//!
+//! El archivo del usuario se lee con [`analizar_tolerante`]: lo que no se
+//! entiende, lo que falta y lo que no es válido toma el valor por defecto,
+//! con un aviso, y el programa arranca igual.
 
 use std::fs;
 use std::io;
@@ -18,6 +22,12 @@ use serde::Deserialize;
 
 use crate::errores::{Error, MotivoInvalidez, Resultado};
 use crate::plataforma::{Componente, Plataforma};
+
+mod fusion;
+pub use fusion::{
+    analizar_bytes_tolerante, analizar_tolerante, AvisoDeConfiguracion, ConfiguracionLeida,
+    TipoDeAviso,
+};
 
 /// Nombre del archivo de configuración, junto al ejecutable. No puede estar
 /// en la propia configuración porque es lo que permite encontrarla.
@@ -99,6 +109,56 @@ impl TryFrom<String> for UrlHttps {
             });
         }
         Ok(Self(valor))
+    }
+}
+
+/// Final de la página de la última publicación de un repositorio de GitHub
+/// (https://docs.github.com/en/repositories/releasing-projects-on-github/linking-to-releases).
+/// GitHub la redirige a la página de la etiqueta de esa publicación.
+pub const FINAL_PAGINA_ULTIMA: &str = "/releases/latest";
+
+/// Lo que va tras el repositorio en la página de una etiqueta:
+/// `<repositorio>/releases/tag/<etiqueta>`.
+pub const FINAL_PAGINA_ETIQUETA: &str = "/releases/tag/";
+
+/// Página de la última publicación de un repositorio de GitHub
+/// (`https://github.com/<dueño>/<repositorio>/releases/latest`). Se consulta
+/// sin seguir la redirección, así que no gasta la cuota de la API de GitHub.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "String")]
+pub struct PaginaUltima(UrlHttps);
+
+impl PaginaUltima {
+    /// Devuelve la dirección.
+    pub fn como_url(&self) -> &UrlHttps {
+        &self.0
+    }
+
+    /// Comienzo de la página de cualquier etiqueta del mismo repositorio,
+    /// `<repositorio>/releases/tag/`.
+    pub fn prefijo_de_etiqueta(&self) -> String {
+        let texto = self.0.como_texto();
+        let repositorio = texto.strip_suffix(FINAL_PAGINA_ULTIMA).unwrap_or(texto);
+        format!("{repositorio}{FINAL_PAGINA_ETIQUETA}")
+    }
+}
+
+impl TryFrom<String> for PaginaUltima {
+    type Error = Error;
+
+    /// Exige una dirección `https://` terminada en [`FINAL_PAGINA_ULTIMA`];
+    /// si no, [`MotivoInvalidez::PaginaUltimaNoValida`].
+    fn try_from(valor: String) -> Resultado<Self> {
+        let url = UrlHttps::try_from(valor)?;
+        let repositorio = url.como_texto().strip_suffix(FINAL_PAGINA_ULTIMA);
+        if !repositorio.is_some_and(|r| r.len() > PREFIJO_HTTPS.len()) {
+            return Err(Error::ValorNoValido {
+                campo: "pagina_ultima".into(),
+                valor: url.como_texto().to_string(),
+                motivo: MotivoInvalidez::PaginaUltimaNoValida,
+            });
+        }
+        Ok(Self(url))
     }
 }
 
@@ -225,6 +285,11 @@ impl PatronArchivo {
     pub fn como_texto(&self) -> &str {
         &self.0
     }
+
+    /// El nombre exacto si el patrón no tiene comodín.
+    pub fn literal(&self) -> Option<&str> {
+        (!self.0.contains(COMODIN)).then_some(self.0.as_str())
+    }
 }
 
 impl TryFrom<String> for PatronArchivo {
@@ -255,6 +320,11 @@ impl PlantillaHuellas {
     /// Nombre de la lista de huellas para el archivo `archivo`.
     pub fn para(&self, archivo: &str) -> String {
         self.0.replace(MARCADOR_ARCHIVO, archivo)
+    }
+
+    /// Indica si el nombre de la lista depende del archivo.
+    pub fn depende_del_archivo(&self) -> bool {
+        self.0.contains(MARCADOR_ARCHIVO)
     }
 }
 
@@ -289,12 +359,12 @@ pub enum FormatoHuellas {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OrigenComponente {
-    /// API de publicaciones de GitHub (lista, de la más reciente a la más
-    /// antigua).
-    pub api_releases: UrlHttps,
+    /// Página de la última publicación: su redirección da la etiqueta.
+    pub pagina_ultima: PaginaUltima,
     /// Base de descarga: el archivo está en `base/<etiqueta>/<archivo>`.
     pub base_descargas: UrlHttps,
-    /// Solo se consideran las etiquetas que empiezan por este prefijo.
+    /// La etiqueta de la última publicación tiene que empezar por este
+    /// prefijo; si no, no se instala.
     pub prefijo_etiqueta: String,
     /// Nombre de la lista oficial de huellas de la publicación.
     pub archivo_huellas: PlantillaHuellas,
@@ -398,18 +468,19 @@ pub fn por_defecto() -> Resultado<Configuracion> {
     )
 }
 
-/// Lee la configuración de `ruta`; si el archivo no existe, lo crea con los
-/// valores por defecto y los devuelve.
+/// Lee la configuración de `ruta` con [`analizar_bytes_tolerante`]; si el
+/// archivo no existe, lo crea con los valores por defecto y los devuelve.
+/// Un archivo que existe no se escribe nunca, tenga lo que tenga.
 ///
 /// # Efectos secundarios
-/// Puede crear el archivo `ruta`.
+/// Puede crear el archivo `ruta` si no existe.
 ///
 /// # Errores
-/// [`Error::LeerConfiguracion`], [`Error::EscribirConfiguracion`] o
-/// [`Error::ConfiguracionMalFormada`].
-pub fn cargar_o_crear(ruta: &Path) -> Resultado<Configuracion> {
-    match fs::read_to_string(ruta) {
-        Ok(texto) => analizar(&texto, ruta),
+/// [`Error::LeerConfiguracion`] si el archivo existe y no se puede leer o
+/// no es UTF-8, y [`Error::EscribirConfiguracion`] si no se puede crear.
+pub fn cargar_o_crear(ruta: &Path) -> Resultado<ConfiguracionLeida> {
+    match fs::read(ruta) {
+        Ok(bytes) => analizar_bytes_tolerante(&bytes),
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             fs::write(ruta, TEXTO_CONFIGURACION_POR_DEFECTO).map_err(|origen| {
                 Error::EscribirConfiguracion {
@@ -417,7 +488,7 @@ pub fn cargar_o_crear(ruta: &Path) -> Resultado<Configuracion> {
                     origen,
                 }
             })?;
-            analizar(TEXTO_CONFIGURACION_POR_DEFECTO, ruta)
+            analizar_tolerante(TEXTO_CONFIGURACION_POR_DEFECTO)
         }
         Err(origen) => Err(Error::LeerConfiguracion {
             ruta: ruta.to_path_buf(),

@@ -4,6 +4,8 @@
 //!    extracción segura de zip y tar (sin salir de la carpeta).
 //! 2. Comprueba que están el ejecutable, la configuración, la licencia, el
 //!    README, la guía de la documentación, las licencias de los componentes
+//!    (exactamente las fijadas, cada una con su huella), en Linux la
+//!    entrada de escritorio y el icono PNG,
 //!    y el estado de cada uno, y que cada archivo que nombran el README y los
 //!    demás documentos está dentro del paquete.
 //! 3. Ejecuta cada componente con su opción de versión desde el paquete.
@@ -25,7 +27,7 @@ use crate::empaquetar::{
     CARPETA_DOCUMENTACION, CARPETA_LICENCIAS,
 };
 use crate::enlaces::referencias_rotas;
-use crate::{carpeta_target, Resultado};
+use crate::{carpeta_target, escritorio, licencias, Resultado};
 
 /// Peticiones de la prueba de arranque, una por línea.
 const PETICIONES_DE_ARRANQUE: &str = "{\"accion\":\"estado\"}\n{\"accion\":\"salir\"}\n";
@@ -48,18 +50,23 @@ pub fn ejecutar(raiz: &Path, paquete: &Path) -> Resultado<()> {
     ] {
         comprobar_que_existe(&necesario)?;
     }
+    if plataforma == Plataforma::Linux {
+        escritorio::comprobar(&base)?;
+    }
     let contexto = Contexto::desde_ejecutable(&ejecutable).map_err(|e| e.to_string())?;
     comprobar_enlaces(&base, contexto.carpetas().datos())?;
     if contexto.faltan_componentes() {
         return Err("al paquete le falta algún componente o su estado".into());
     }
-    let licencias = contexto.carpetas().datos().join(CARPETA_LICENCIAS);
-    let cuantas = fs::read_dir(&licencias)
-        .map_err(|e| error_disco(&licencias, &e))?
-        .count();
-    if cuantas == 0 {
-        return Err("el paquete no lleva las licencias de los componentes".into());
-    }
+    let empaquetado = licencias::leer(licencias::TEXTO_DEL_EMPAQUETADO)?;
+    licencias::comprobar_carpeta(
+        &empaquetado,
+        &contexto.carpetas().datos().join(CARPETA_LICENCIAS),
+    )?;
+    println!(
+        "licencias: {} con su huella fijada",
+        empaquetado.licencias.len()
+    );
     for version in contexto.versiones() {
         println!("{}", celtdv::textos::describir_version(&version));
     }

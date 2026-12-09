@@ -16,17 +16,6 @@ fn los_nombres_del_paquete_llevan_version_y_plataforma() {
 }
 
 #[test]
-fn la_configuracion_del_empaquetado_es_valida() {
-    let texto = include_str!("../../empaquetado.toml");
-    let empaquetado: Empaquetado = toml::from_str(texto).expect("empaquetado.toml válido");
-    assert!(empaquetado.licencias.len() >= 3);
-    assert!(empaquetado
-        .licencias
-        .iter()
-        .all(|l| celtdv::config::es_nombre_simple(&l.archivo)));
-}
-
-#[test]
 fn el_nombre_en_el_paquete_cuelga_de_la_carpeta_raiz() {
     let montaje = Path::new("m");
     let archivo = montaje.join("celtdv-datos").join("bin").join("yt-dlp");

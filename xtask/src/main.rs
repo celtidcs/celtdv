@@ -12,6 +12,8 @@
 
 mod empaquetar;
 mod enlaces;
+mod escritorio;
+mod licencias;
 mod probar;
 
 use std::path::{Path, PathBuf};

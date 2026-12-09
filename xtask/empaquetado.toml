@@ -1,30 +1,47 @@
-# Licencias de los componentes que viajan en el paquete portable de CeltDV.
-# Cada texto se descarga de la fuente oficial del proyecto y se guarda en
-# celtdv-datos/licencias/<archivo>.
+# Licencias de los componentes que viajan en el paquete portable de CeltDV,
+# en celtdv-datos/licencias/<archivo>.
+#
+# Los textos están en el repositorio («origen») y el empaquetado no usa la
+# red: copia cada texto y comprueba su huella «sha256». «url_oficial» cita
+# de dónde se tomó, fijada a una etiqueta o a un commit. Para actualizar un
+# texto se sustituye el archivo y se cambia su huella aquí.
 
-# yt-dlp: dominio público (The Unlicense).
+# yt-dlp: dominio público (The Unlicense). Etiqueta 2026.12.06, commit
+# 8e2116f51251506f0f041f089695a375b528ed4b.
 [[licencias]]
 archivo = "yt-dlp-LICENSE.txt"
-url = "https://raw.githubusercontent.com/yt-dlp/yt-dlp/master/LICENSE"
+origen = "recursos/licencias/yt-dlp-LICENSE.txt"
+url_oficial = "https://github.com/yt-dlp/yt-dlp/blob/8e2116f51251506f0f041f089695a375b528ed4b/LICENSE"
+sha256 = "7e12e5df4bae12cb21581ba157ced20e1986a0508dd10d0e8a4ab9a4cf94e85c"
 
-# ffmpeg: variante «gpl» de BtbN/FFmpeg-Builds, que «incluye todas las
+# ffmpeg: variante «gpl» de FFmpeg-Builds, que «incluye todas las
 # dependencias, también las que exigen la GPL completa»
-# (https://github.com/BtbN/FFmpeg-Builds). Su README no dice qué versión de
-# la GPL: se incluyen la nota de licencias de FFmpeg y los textos de la GPL 2
-# y 3 publicados por la FSF.
+# (https://github.com/FFmpeg-Builds/FFmpeg-Builds). Su README no dice qué
+# versión de la GPL: se incluyen la nota de licencias de FFmpeg (etiqueta
+# n8.1, commit 9047fa1b084f76b1b4d065af2d743df1b40dfb56) y los textos de la
+# GPL 2 y 3 publicados por la FSF.
 [[licencias]]
 archivo = "ffmpeg-LICENSE.md"
-url = "https://raw.githubusercontent.com/FFmpeg/FFmpeg/master/LICENSE.md"
+origen = "recursos/licencias/ffmpeg-LICENSE.md"
+url_oficial = "https://github.com/FFmpeg/FFmpeg/blob/9047fa1b084f76b1b4d065af2d743df1b40dfb56/LICENSE.md"
+sha256 = "2e1d16c72fd74e12063776371da757322f8b77589386532f4fd8634bde7de1af"
 
 [[licencias]]
 archivo = "ffmpeg-GPL-2.0.txt"
-url = "https://www.gnu.org/licenses/old-licenses/gpl-2.0.txt"
+origen = "recursos/licencias/ffmpeg-GPL-2.0.txt"
+url_oficial = "https://www.gnu.org/licenses/old-licenses/gpl-2.0.txt"
+sha256 = "edaef632cbb643e4e7a221717a6c441a4c1a7c918e6e4d56debc3d8739b233f6"
 
 [[licencias]]
 archivo = "ffmpeg-GPL-3.0.txt"
-url = "https://www.gnu.org/licenses/gpl-3.0.txt"
+origen = "recursos/licencias/ffmpeg-GPL-3.0.txt"
+url_oficial = "https://www.gnu.org/licenses/gpl-3.0.txt"
+sha256 = "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986"
 
-# deno: licencia MIT.
+# deno: licencia MIT. Etiqueta v2.9.8, commit
+# fe7ed012d92c642fd8e5607ac5a45d517538b5c5.
 [[licencias]]
 archivo = "deno-LICENSE.md"
-url = "https://raw.githubusercontent.com/denoland/deno/main/LICENSE.md"
+origen = "recursos/licencias/deno-LICENSE.md"
+url_oficial = "https://github.com/denoland/deno/blob/fe7ed012d92c642fd8e5607ac5a45d517538b5c5/LICENSE.md"
+sha256 = "f62497fffecc0852960c8d3e6934b9db86d16396e9b604072e923892cae3a588"

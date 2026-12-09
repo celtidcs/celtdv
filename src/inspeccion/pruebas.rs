@@ -3,6 +3,7 @@
 //! aplicación real por el protocolo, en memoria, dentro de carpetas
 //! temporales propias, sin ventana ni red.
 
+use eframe::egui;
 use serde_json::{json, Value};
 
 use super::{Adaptador, ACCION_ELEGIR_FORMATO, SUBCARPETA_DE_DATOS};
@@ -192,4 +193,91 @@ fn los_datos_portables_van_a_la_subcarpeta_autorizada() {
     let sub = c.path().join(SUBCARPETA_DE_DATOS);
     assert!(sub.join(NOMBRE_ARCHIVO_CONFIGURACION).is_file());
     assert!(sub.join("celtdv-datos").is_dir());
+}
+
+/// Un texto largo sin espacios, como una ruta, y uno con espacios.
+fn textos_largos() -> (String, String) {
+    let ruta = format!("/{}/video.mkv", "carpeta-muy-larga".repeat(12));
+    let frase = "palabra ".repeat(60);
+    (ruta, frase)
+}
+
+/// L2: con una ventana de 720 puntos, ninguna línea del historial, del
+/// progreso ni del resultado de la comprobación sale por la derecha.
+#[test]
+fn l2_los_textos_largos_no_salen_de_la_ventana_de_720() {
+    let c = carpeta();
+    let autorizada = super::carpeta_de(&argumentos(&c)).expect("carpeta válida");
+    let subcarpeta = autorizada.raiz().join(SUBCARPETA_DE_DATOS);
+    std::fs::create_dir_all(&subcarpeta).expect("subcarpeta");
+    let (ruta, frase) = textos_largos();
+    {
+        let contexto = crate::servicio::Contexto::desde_ejecutable(
+            &subcarpeta.join(super::EJECUTABLE_SIMULADO),
+        )
+        .expect("contexto");
+        contexto
+            .anotar_historial(crate::historial::EntradaHistorial {
+                fecha: 0,
+                titulo: frase.clone(),
+                url: ruta.clone(),
+                formato: frase.clone(),
+                carpeta: std::path::PathBuf::from(&ruta),
+                archivos: Vec::new(),
+                resultado: crate::historial::ResultadoDescarga::Fallida(ruta.clone()),
+            })
+            .expect("historial");
+    }
+    let mut app = super::aplicacion_en(&autorizada);
+    app.atender(crate::ui::Mensaje::Linea(ruta.clone()));
+    app.atender(crate::ui::Mensaje::ComprobacionTerminada {
+        resumen: vec![frase.clone(), ruta.clone()],
+        fatal: None,
+    });
+    let mut sesion = Sesion::nueva(
+        egui::Context::default(),
+        Adaptador { app },
+        super::TAMANO_DE_LA_PANTALLA,
+        Some(autorizada),
+    );
+    let respuestas = conversar(
+        &mut sesion,
+        &[
+            json!({"accion":"clic","etiqueta":textos::TITULO_HISTORIAL}),
+            json!({"accion":"estado"}),
+        ],
+    );
+    assert_eq!(respuestas[0]["ok"], true, "{}", respuestas[0]);
+    let nodos = respuestas[1]["estado"]["accesibilidad"]["nodos"]
+        .as_array()
+        .expect("nodos");
+    let ancho = f64::from(super::TAMANO_DE_LA_PANTALLA.x);
+    for nodo in nodos {
+        if let Some(x1) = nodo["rect"]["x1"].as_f64() {
+            assert!(
+                x1 <= ancho,
+                "control fuera de la ventana (x1 = {x1}): {nodo}"
+            );
+        }
+    }
+    let pintados = respuestas[1]["estado"]["textos"]
+        .as_array()
+        .expect("textos");
+    let mut largos = 0;
+    for texto in pintados {
+        let x1 = texto["rect"]["x1"].as_f64().expect("x1");
+        assert!(
+            x1 <= ancho,
+            "texto fuera de la ventana (x1 = {x1}): {texto}"
+        );
+        let contenido = texto["texto"].as_str().unwrap_or_default();
+        if contenido.contains("carpeta-muy-larga") || contenido.contains("palabra palabra") {
+            largos += 1;
+        }
+    }
+    let todos: Vec<&str> = pintados
+        .iter()
+        .filter_map(|t| t["texto"].as_str())
+        .collect();
+    assert!(largos >= 3, "se pintan {largos} textos largos: {todos:?}");
 }

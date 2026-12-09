@@ -1,6 +1,7 @@
 //! Punto de entrada de CeltDV: atiende la inspección sin ventana si se
 //! pide; si no, carga el contexto portable y abre la ventana. Si el contexto
-//! no se puede cargar, la ventana muestra el error.
+//! no se puede cargar, la ventana muestra el error. Si la ventana no se
+//! puede abrir, el error queda en el registro y en un diálogo del sistema.
 
 // En las compilaciones de publicación de Windows no se abre consola.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -28,5 +29,19 @@ fn main() -> Result<(), eframe::Error> {
             std::env::set_var(VARIABLE_CACHE_MESA, c.carpetas().cache_graficos());
         }
     }
-    celtdv::ui::ejecutar(contexto)
+    let carpeta_registro = contexto
+        .as_ref()
+        .ok()
+        .map(|c| c.carpetas().registro().to_path_buf());
+    let resultado = celtdv::ui::ejecutar(contexto);
+    if let Err(error) = &resultado {
+        // El programa no tiene consola en Windows: sin esto, el error solo
+        // iría a la salida de errores, que nadie ve.
+        celtdv::ventana_fallida::avisar(
+            &error.to_string(),
+            carpeta_registro.as_deref(),
+            &mut celtdv::ventana_fallida::dialogo_nativo,
+        );
+    }
+    resultado
 }

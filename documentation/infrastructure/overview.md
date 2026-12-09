@@ -14,7 +14,7 @@ El ejecutable de CeltDV está en la carpeta que elija el usuario, que es quien l
 
 yt-dlp, ffmpeg, ffprobe y deno están en la carpeta bin de celtdv-datos. Llegan en el paquete o los descarga el programa, y en los dos casos con su huella sha256 oficial comprobada.
 
-Las cachés de yt-dlp y de deno están en las carpetas cache-yt-dlp y cache-deno de celtdv-datos, y las crean esos mismos programas. Las licencias de las herramientas están en la carpeta licencias de celtdv-datos y las incluye el paquete. El historial es el archivo historial.json de celtdv-datos y el registro de errores, el archivo errores.log de la carpeta registro; los dos los escribe el programa.
+Las cachés de yt-dlp y de deno están en las carpetas cache-yt-dlp y cache-deno de celtdv-datos, y las crean esos mismos programas. Las licencias de las herramientas están en la carpeta licencias de celtdv-datos y las incluye el paquete. Sus textos se guardan en el repositorio, en recursos/licencias, cada uno con su origen oficial y su huella sha256 fijados en xtask/empaquetado.toml, de modo que crear el paquete no depende de descargarlos. El historial es el archivo historial.json de celtdv-datos y el registro de errores, el archivo errores.log de la carpeta registro; los dos los escribe el programa.
 
 
 Variables de entorno
@@ -24,7 +24,7 @@ CeltDV no modifica las variables de entorno del sistema. Solo define DENO_DIR pa
 
 Red
 
-La aplicación no abre ningún puerto. Sus conexiones propias son todas por HTTPS a GitHub, y son tres: la consulta de las últimas publicaciones de yt-dlp, ffmpeg y deno, que usa la API de GitHub; la descarga de sus archivos y de sus listas de huellas; y la consulta de la última versión de CeltDV para el aviso de versión nueva. Las descargas de vídeo las hace yt-dlp, no CeltDV.
+La aplicación no abre ningún puerto. Sus conexiones propias son todas por HTTPS a GitHub, y son tres: la consulta de las últimas publicaciones de yt-dlp, ffmpeg y deno, que lee la redirección de la página de la última publicación de cada uno, sin usar la API de GitHub; la descarga de sus archivos, de sus listas de huellas y de la firma de la de yt-dlp; y la consulta de la última versión de CeltDV para el aviso de versión nueva. Las descargas de vídeo las hace yt-dlp, no CeltDV.
 
 
 Archivos temporales

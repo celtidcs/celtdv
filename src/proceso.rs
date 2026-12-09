@@ -185,6 +185,8 @@ fn ejecutar_con_pausa(
         return Err(Error::Cancelada);
     }
 
+    let ultimo_error: Arc<Mutex<Option<String>>> = Arc::default();
+    let receptor = con_ultimo_error(receptor, Arc::clone(&ultimo_error));
     let hilo_salida = hijo
         .stdout
         .take()
@@ -214,6 +216,7 @@ fn ejecutar_con_pausa(
         Err(Error::ProcesoFallido {
             programa: orden.programa.clone(),
             codigo: estado.code(),
+            ultimo_error: bloquear_opcion(&ultimo_error).clone(),
         })
     }
 }
@@ -236,6 +239,7 @@ pub fn consultar(orden: &OrdenYtDlp) -> Resultado<String> {
         return Err(Error::ProcesoFallido {
             programa: orden.programa.clone(),
             codigo: salida.status.code(),
+            ultimo_error: ultima_linea_de_error(&String::from_utf8_lossy(&salida.stderr)),
         });
     }
     Ok(String::from_utf8_lossy(&salida.stdout).into_owned())
@@ -261,58 +265,113 @@ fn preparar_orden(orden: &OrdenYtDlp) -> Command {
 pub struct ProbadorPorProceso;
 
 impl ProbadorBinarios for ProbadorPorProceso {
-    fn probar(&self, binario: &Path, argumentos: &[&str]) -> Resultado<()> {
+    fn probar(&self, binario: &Path, argumentos: &[&str]) -> Resultado<String> {
         let mut comando = Command::new(binario);
         comando
             .args(argumentos)
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
+            .stdout(Stdio::piped())
             .stderr(Stdio::null());
         ocultar_consola(&mut comando);
-        let estado = comando.status().map_err(|origen| Error::LanzarProceso {
+        let salida = comando.output().map_err(|origen| Error::LanzarProceso {
             programa: binario.to_path_buf(),
             origen,
         })?;
-        if estado.success() {
-            Ok(())
+        if salida.status.success() {
+            Ok(String::from_utf8_lossy(&salida.stdout).into_owned())
         } else {
             Err(Error::ProcesoFallido {
                 programa: binario.to_path_buf(),
-                codigo: estado.code(),
+                codigo: salida.status.code(),
+                ultimo_error: None,
             })
         }
     }
 }
 
-/// Abre `carpeta` en el explorador de archivos del sistema.
+/// Abre `carpeta` en el explorador de archivos del sistema, probando los
+/// programas de [`exploradores`] en orden.
 ///
 /// # Errores
-/// [`Error::LanzarProceso`].
+/// Los de [`abrir_con`].
 pub fn abrir_carpeta(carpeta: &Path) -> Resultado<()> {
-    let programa = programa_explorador();
-    Command::new(&programa)
-        .arg(carpeta)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map(|_| ())
-        .map_err(|origen| Error::LanzarProceso { programa, origen })
+    abrir_con(carpeta, &exploradores(), &mut |programa, argumentos| {
+        Command::new(programa)
+            .args(argumentos)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .map(|_| ())
+    })
+}
+
+/// Un programa que abre carpetas y los argumentos que van antes de la
+/// carpeta.
+pub type Explorador = (PathBuf, Vec<OsString>);
+
+/// Lanza el primer explorador que exista con `carpeta` como último
+/// argumento. Si un programa no existe, prueba el siguiente. Lógica de
+/// elección pura: `lanzar` hace el trabajo.
+///
+/// # Errores
+/// [`Error::LanzarProceso`] si un programa existe pero no se puede lanzar,
+/// y [`Error::SinExploradorDeArchivos`] si no existe ninguno.
+pub fn abrir_con(
+    carpeta: &Path,
+    exploradores: &[Explorador],
+    lanzar: &mut dyn FnMut(&Path, &[OsString]) -> std::io::Result<()>,
+) -> Resultado<()> {
+    for (programa, previos) in exploradores {
+        let mut argumentos = previos.clone();
+        argumentos.push(carpeta.as_os_str().to_os_string());
+        match lanzar(programa, &argumentos) {
+            Ok(()) => return Ok(()),
+            Err(origen) if origen.kind() == std::io::ErrorKind::NotFound => {}
+            Err(origen) => {
+                return Err(Error::LanzarProceso {
+                    programa: programa.clone(),
+                    origen,
+                })
+            }
+        }
+    }
+    Err(Error::SinExploradorDeArchivos {
+        carpeta: carpeta.to_path_buf(),
+        probados: exploradores
+            .iter()
+            .map(|(programa, _)| programa.display().to_string())
+            .collect(),
+    })
 }
 
 /// Explorador de Windows, por ruta absoluta en la carpeta del sistema (o
 /// por nombre si la variable del sistema no existe).
 #[cfg(windows)]
-fn programa_explorador() -> PathBuf {
-    en_sistema(&["explorer.exe"])
+fn exploradores() -> Vec<Explorador> {
+    vec![(en_sistema(&["explorer.exe"]), Vec::new())]
 }
 
-/// En Linux, `xdg-open` (freedesktop.org) abre la carpeta con la
-/// aplicación predeterminada del escritorio.
+/// `xdg-open` de xdg-utils (https://www.freedesktop.org/wiki/Software/xdg-utils/)
+/// y, si no está, `gio open` de GLib
+/// (https://gitlab.gnome.org/GNOME/glib/-/blob/main/docs/reference/gio/gio.rst),
+/// que abren la carpeta con la aplicación predeterminada del escritorio.
 #[cfg(not(windows))]
-fn programa_explorador() -> PathBuf {
-    PathBuf::from("xdg-open")
+fn exploradores() -> Vec<Explorador> {
+    vec![
+        (PathBuf::from(PROGRAMA_XDG_OPEN), Vec::new()),
+        (PathBuf::from(PROGRAMA_GIO), vec![ORDEN_GIO_ABRIR.into()]),
+    ]
 }
+
+/// Programa de xdg-utils que abre un archivo o una carpeta.
+#[cfg(not(windows))]
+const PROGRAMA_XDG_OPEN: &str = "xdg-open";
+/// Herramienta de GLib y la orden con que abre un archivo o una carpeta.
+#[cfg(not(windows))]
+const PROGRAMA_GIO: &str = "gio";
+#[cfg(not(windows))]
+const ORDEN_GIO_ABRIR: &str = "open";
 
 /// Ruta de un programa de Windows dentro de la carpeta del sistema. Si la
 /// variable no existe, solo el nombre del programa, que Windows busca en su
@@ -376,6 +435,49 @@ fn grupo_propio(comando: &mut Command) {
 
 #[cfg(not(unix))]
 fn grupo_propio(_comando: &mut Command) {}
+
+/// Comienzo de las líneas de error de yt-dlp en su salida de errores
+/// (`report_error` de https://github.com/yt-dlp/yt-dlp/blob/master/yt_dlp/YoutubeDL.py).
+const PREFIJO_DE_ERROR: &str = "ERROR:";
+
+/// La línea, sin espacios a los lados, si es una línea de error de yt-dlp.
+/// Lógica pura.
+pub fn linea_de_error(linea: &str) -> Option<String> {
+    let linea = linea.trim();
+    linea
+        .starts_with(PREFIJO_DE_ERROR)
+        .then(|| linea.to_string())
+}
+
+/// La última línea de error de una salida de errores completa. Lógica pura.
+pub fn ultima_linea_de_error(salida_de_errores: &str) -> Option<String> {
+    salida_de_errores
+        .lines()
+        .filter_map(linea_de_error)
+        .next_back()
+}
+
+/// Envuelve `receptor` para guardar en `ultimo_error` la última línea de
+/// error que llega por la salida de errores.
+fn con_ultimo_error(
+    receptor: ReceptorLineas,
+    ultimo_error: Arc<Mutex<Option<String>>>,
+) -> ReceptorLineas {
+    Arc::new(move |linea: LineaSalida| {
+        if let LineaSalida::Aviso(texto) = &linea {
+            if let Some(error) = linea_de_error(texto) {
+                *bloquear_opcion(&ultimo_error) = Some(error);
+            }
+        }
+        receptor(linea);
+    })
+}
+
+/// Toma el cerrojo aunque otro hilo haya entrado en pánico con él: solo
+/// guarda un texto, que sigue siendo válido.
+fn bloquear_opcion(cerrojo: &Mutex<Option<String>>) -> MutexGuard<'_, Option<String>> {
+    cerrojo.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// Lee `fuente` línea a línea en un hilo y entrega cada línea envuelta con
 /// `envolver`. Las secuencias no UTF-8 se sustituyen con el carácter de

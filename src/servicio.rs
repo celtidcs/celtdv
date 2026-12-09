@@ -30,6 +30,9 @@ use crate::rutas::{self, CarpetasPortables};
 /// finales de la descarga en curso (solo hay una a la vez).
 const NOMBRE_ARCHIVO_RUTAS_FINALES: &str = "rutas-finales.txt";
 
+/// Origen de las líneas del registro con los avisos de `celtdv.toml`.
+const ORIGEN_AVISO_CONFIGURACION: &str = "configuración";
+
 /// Versión instalada de un componente y fecha de su última comprobación.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VersionInstalada {
@@ -55,6 +58,7 @@ pub struct Contexto {
     cerrojo: Mutex<()>,
     historial: Mutex<Historial>,
     aviso_historial: Option<Error>,
+    avisos_de_configuracion: Vec<config::AvisoDeConfiguracion>,
 }
 
 impl Contexto {
@@ -84,13 +88,19 @@ impl Contexto {
     pub fn desde_ejecutable(ruta_ejecutable: &Path) -> Resultado<Self> {
         let plataforma = Plataforma::actual()?;
         let ruta_configuracion = rutas::archivo_configuracion(ruta_ejecutable)?;
-        let configuracion = config::cargar_o_crear(&ruta_configuracion)?;
+        let config::ConfiguracionLeida {
+            configuracion,
+            avisos: avisos_de_configuracion,
+        } = config::cargar_o_crear(&ruta_configuracion)?;
         let carpetas =
             CarpetasPortables::desde_ejecutable(ruta_ejecutable, &configuracion.carpetas)?;
         crate::instalador::crear_carpetas(&carpetas)?;
         let (historial, aviso_historial) = Historial::cargar(carpetas.datos());
         if let Some(error) = &aviso_historial {
             registro::anotar(carpetas.registro(), "historial", error);
+        }
+        for aviso in &avisos_de_configuracion {
+            registro::anotar_aviso(carpetas.registro(), ORIGEN_AVISO_CONFIGURACION, aviso);
         }
         Ok(Self {
             configuracion,
@@ -99,6 +109,7 @@ impl Contexto {
             cerrojo: Mutex::new(()),
             historial: Mutex::new(historial),
             aviso_historial,
+            avisos_de_configuracion,
         })
     }
 
@@ -120,6 +131,12 @@ impl Contexto {
     /// Error al cargar el historial (estaba dañado y se apartó), si lo hubo.
     pub fn aviso_historial(&self) -> Option<&Error> {
         self.aviso_historial.as_ref()
+    }
+
+    /// Lo que se corrigió al leer `celtdv.toml`: claves ignoradas, que
+    /// faltan o con valores no válidos. Vacío si el archivo estaba bien.
+    pub fn avisos_de_configuracion(&self) -> &[config::AvisoDeConfiguracion] {
+        &self.avisos_de_configuracion
     }
 
     /// Carpeta de destino que se propone al abrir: la configurada o, si está
@@ -151,7 +168,7 @@ impl Contexto {
                 let leido = estado::leer(self.carpetas.binarios(), *c);
                 VersionInstalada {
                     componente: *c,
-                    version: leido.version,
+                    version: leido.version_visible(),
                     ultima_comprobacion: leido.ultima_comprobacion,
                 }
             })
@@ -198,6 +215,7 @@ impl Contexto {
         Instalador::nuevo(
             fuente,
             probador,
+            &crate::instalador::firma::FirmasOficiales,
             &self.configuracion,
             self.plataforma,
             &self.carpetas,
@@ -291,15 +309,11 @@ impl Contexto {
         // mezclarse con esta; si no existe, no hay nada que borrar.
         let _ = fs::remove_file(&herramientas.archivo_rutas_finales);
         let destinos: Arc<Mutex<Vec<PathBuf>>> = Arc::default();
-        let destinos_hilo = Arc::clone(&destinos);
-        let receptor_con_destinos: ReceptorLineas = Arc::new(move |linea: LineaSalida| {
-            if let LineaSalida::Normal(texto) = &linea {
-                if let Some(destino) = parciales::destino_en_linea(texto) {
-                    bloquear(&destinos_hilo).push(destino);
-                }
-            }
-            receptor(linea);
-        });
+        let receptor_con_destinos = receptor_de_la_descarga(
+            receptor,
+            herramientas.archivo_rutas_finales.clone(),
+            Arc::clone(&destinos),
+        );
         let resultado = proceso::ejecutar(
             &self.orden(argumentos::construir_con_opciones(
                 peticion,
@@ -378,6 +392,29 @@ fn bloquear<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Receptor de las líneas de una descarga: anota en `destinos` los
+/// archivos que yt-dlp va a escribir (para borrarlos si se detiene) y pasa
+/// a `receptor` todas las líneas menos el aviso interno de que escribe en
+/// `archivo_rutas_finales`.
+fn receptor_de_la_descarga(
+    receptor: ReceptorLineas,
+    archivo_rutas_finales: PathBuf,
+    destinos: Arc<Mutex<Vec<PathBuf>>>,
+) -> ReceptorLineas {
+    Arc::new(move |linea: LineaSalida| {
+        let (LineaSalida::Normal(texto) | LineaSalida::Aviso(texto)) = &linea;
+        if argumentos::es_linea_interna(texto, &archivo_rutas_finales) {
+            return;
+        }
+        if let LineaSalida::Normal(texto) = &linea {
+            if let Some(destino) = parciales::destino_en_linea(texto) {
+                bloquear(&destinos).push(destino);
+            }
+        }
+        receptor(linea);
+    })
+}
+
 /// Rutas anotadas por `--print-to-file`, una por línea.
 fn leer_rutas_finales(archivo: &Path) -> Vec<PathBuf> {
     fs::read_to_string(archivo)
@@ -416,4 +453,14 @@ impl crate::instalador::descarga::FuenteDePaquetes for FuenteSinRed {
             detalle: String::new(),
         })
     }
+
+    fn redireccion(&self, url: &config::UrlHttps) -> Resultado<Option<String>> {
+        Err(Error::Red {
+            url: url.como_texto().to_string(),
+            detalle: String::new(),
+        })
+    }
 }
+
+#[cfg(test)]
+mod pruebas;

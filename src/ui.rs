@@ -25,11 +25,20 @@ use crate::estado_descarga::FinDescarga;
 use crate::formatos::{EntradaLista, InfoConsulta};
 use crate::historial::{EntradaHistorial, ResultadoDescarga};
 use crate::icono;
+use crate::instalador::EventoPreparacion;
 use crate::lista_descargas::{self, PuertoDescarga};
+use crate::plataforma::Componente;
 use crate::proceso::{ControlProceso, LineaSalida, ReceptorLineas};
 use crate::registro;
 use crate::servicio::{segundos_unix_ahora, Contexto, VersionInstalada};
 use crate::textos;
+
+/// Identificador de la aplicación para el escritorio: el app_id de
+/// Wayland (`xdg_toplevel.set_app_id`) y la clase de la ventana en X11. El
+/// escritorio busca el icono en el archivo `<identificador>.desktop`, que
+/// lleva el paquete de Linux
+/// (https://specifications.freedesktop.org/desktop-entry-spec/latest/).
+pub const ID_DE_LA_APLICACION: &str = "CeltDV";
 
 /// Tamaño inicial de la ventana en puntos lógicos.
 pub const TAMANO_VENTANA: [f32; 2] = [720.0, 760.0];
@@ -100,6 +109,7 @@ pub fn ejecutar(contexto: Result<Contexto, Error>) -> Result<(), eframe::Error> 
         viewport: egui::ViewportBuilder::default()
             .with_inner_size(TAMANO_VENTANA)
             .with_title(textos::TITULO)
+            .with_app_id(ID_DE_LA_APLICACION)
             .with_icon(Arc::new(icono_ventana))
             .with_resizable(true),
         ..Default::default()
@@ -121,9 +131,11 @@ pub enum EleccionFormato {
 }
 
 /// Mensajes de los hilos de trabajo hacia la interfaz.
-enum Mensaje {
+pub(crate) enum Mensaje {
     /// Línea para el registro visible.
     Linea(String),
+    /// Hito de la comprobación o la instalación de un componente.
+    Evento(EventoPreparacion),
     /// Terminó una comprobación de componentes: resumen y error fatal si
     /// faltaba algo que no se pudo instalar.
     ComprobacionTerminada {
@@ -197,8 +209,10 @@ impl Registro {
             .max_height(altura)
             .stick_to_bottom(true)
             .show(ui, |ui| {
+                // Las líneas largas, como las rutas, se parten dentro del
+                // ancho de la ventana.
                 for linea in &self.0 {
-                    ui.monospace(linea);
+                    ui.add(egui::Label::new(egui::RichText::new(linea).monospace()).wrap());
                 }
             });
     }
@@ -230,6 +244,9 @@ pub struct Aplicacion {
     comprobando: bool,
     resultado_comprobacion: Vec<String>,
     versiones: Vec<VersionInstalada>,
+    /// Lo que se está haciendo ahora con cada componente, mientras se
+    /// comprueba o se instala.
+    en_curso: Vec<(Componente, String)>,
     historial: Vec<EntradaHistorial>,
     version_nueva: Option<aviso_version_github::AvisoDeVersionNueva>,
     canal_version: Option<Receiver<ResultadoDeVersion>>,
@@ -259,6 +276,7 @@ impl Aplicacion {
             comprobando: false,
             resultado_comprobacion: Vec::new(),
             versiones: Vec::new(),
+            en_curso: Vec::new(),
             historial: Vec::new(),
             version_nueva: None,
             canal_version: None,
@@ -279,6 +297,12 @@ impl Aplicacion {
         aplicacion.versiones = contexto.versiones();
         aplicacion.historial = contexto.historial();
         if let Some(aviso) = contexto.aviso_historial() {
+            aplicacion.registro_descarga.anotar(aviso.to_string());
+        }
+        // En los dos registros: el de preparación es el que se ve mientras
+        // se instalan los componentes o si la preparación falla.
+        for aviso in contexto.avisos_de_configuracion() {
+            aplicacion.registro_preparacion.anotar(aviso.to_string());
             aplicacion.registro_descarga.anotar(aviso.to_string());
         }
         if arranque.aviso_de_version {
@@ -305,6 +329,49 @@ impl Aplicacion {
             aplicacion.lanzar_comprobacion(false);
         }
         aplicacion
+    }
+
+    /// El registro que se ve ahora: el de preparación mientras se preparan
+    /// los componentes y el de descarga en la pantalla principal.
+    fn registro_visible(&mut self) -> &mut Registro {
+        if self.fase == Fase::Preparando {
+            &mut self.registro_preparacion
+        } else {
+            &mut self.registro_descarga
+        }
+    }
+
+    /// Anota un hito de la comprobación en el progreso y en el estado del
+    /// componente.
+    fn atender_evento(&mut self, evento: &EventoPreparacion) {
+        let linea = textos::describir_evento(evento);
+        let componente = evento.componente();
+        self.en_curso.retain(|(c, _)| *c != componente);
+        if let EventoPreparacion::Instalado(_) = evento {
+            if let Some(contexto) = &self.contexto {
+                self.versiones = contexto.versiones();
+            }
+        } else {
+            self.en_curso.push((componente, linea.clone()));
+        }
+        self.registro_visible().anotar(linea);
+    }
+
+    /// Una línea por componente: lo que se está haciendo con él o, si no se
+    /// está haciendo nada, su versión instalada.
+    pub fn lineas_de_componentes(&self) -> Vec<String> {
+        self.versiones
+            .iter()
+            .map(|v| {
+                self.en_curso
+                    .iter()
+                    .find(|(c, _)| *c == v.componente)
+                    .map_or_else(
+                        || textos::describir_version(v),
+                        |(_, linea)| linea.trim().to_string(),
+                    )
+            })
+            .collect()
     }
 
     /// Indica si hay trabajos de fondo cuyo resultado aún no se ve.
@@ -394,7 +461,7 @@ impl Aplicacion {
         thread::spawn(move || {
             let emisor_eventos = emisor.clone();
             let resultado = contexto.comprobar_actualizaciones(forzar, &mut |evento| {
-                let _ = emisor_eventos.send(Mensaje::Linea(textos::describir_evento(&evento)));
+                let _ = emisor_eventos.send(Mensaje::Evento(evento));
             });
             let mensaje = match resultado {
                 Ok(resultados) => Mensaje::ComprobacionTerminada {
@@ -452,14 +519,18 @@ impl Aplicacion {
         }
     }
 
-    fn atender(&mut self, mensaje: Mensaje) {
+    pub(crate) fn atender(&mut self, mensaje: Mensaje) {
         match mensaje {
-            Mensaje::Linea(linea) if self.fase == Fase::Preparando => {
-                self.registro_preparacion.anotar(linea);
-            }
-            Mensaje::Linea(linea) => self.registro_descarga.anotar(linea),
+            Mensaje::Linea(linea) => self.registro_visible().anotar(linea),
+            Mensaje::Evento(evento) => self.atender_evento(&evento),
             Mensaje::ComprobacionTerminada { resumen, fatal } => {
                 self.comprobando = false;
+                self.en_curso.clear();
+                // El progreso termina con el resultado de cada componente,
+                // no con lo último que se estaba haciendo.
+                for linea in &resumen {
+                    self.registro_visible().anotar(linea.clone());
+                }
                 self.resultado_comprobacion = resumen;
                 if let Some(contexto) = &self.contexto {
                     self.versiones = contexto.versiones();
@@ -541,8 +612,10 @@ impl Aplicacion {
                 .collect());
         }
         let url = UrlVideo::nueva(&self.url)?;
-        let titulo = match &self.consulta {
-            EstadoConsulta::Video { titulo, .. } => titulo.clone(),
+        // El título consultado solo vale si la URL es la que se consultó; si
+        // se cambió después, el historial guarda la URL escrita.
+        let titulo = match (&self.consulta, url.como_texto() == self.url_consultada) {
+            (EstadoConsulta::Video { titulo, .. }, true) => titulo.clone(),
             _ => url.como_texto().to_string(),
         };
         let formato = if audio {
@@ -650,7 +723,7 @@ impl Aplicacion {
             ui.heading(textos::TITULO_ERROR);
             ui.separator();
             ui.add_space(SEPARACION);
-            ui.colored_label(egui::Color32::RED, error);
+            ui.add(egui::Label::new(egui::RichText::new(error).color(egui::Color32::RED)).wrap());
             ui.add_space(SEPARACION);
             ui.label(textos::CONSEJO_ERROR);
             ui.add_space(SEPARACION);
@@ -765,7 +838,7 @@ impl Aplicacion {
                 ui.label(textos::CONSULTANDO);
             }
             EstadoConsulta::Fallida(e) => {
-                ui.colored_label(egui::Color32::RED, e);
+                ui.add(egui::Label::new(egui::RichText::new(e).color(egui::Color32::RED)).wrap());
             }
             EstadoConsulta::Lista { .. } if vigente => self.selector_lista(ui),
             EstadoConsulta::Video { .. } if vigente => self.selector_video(ui),
@@ -881,7 +954,13 @@ impl Aplicacion {
                     ui.colored_label(egui::Color32::YELLOW, textos::ESTADO_CANCELADA);
                 }
                 EstadoDescarga::Fallido(e) => {
-                    ui.colored_label(egui::Color32::RED, e);
+                    // En la fila de los botones: se recorta con «…» y el
+                    // texto entero está en el progreso y al pasar el ratón.
+                    ui.add(
+                        egui::Label::new(egui::RichText::new(e).color(egui::Color32::RED))
+                            .truncate(),
+                    )
+                    .on_hover_text(e);
                 }
                 EstadoDescarga::Descargando { actual, total } if *total > 1 => {
                     ui.colored_label(
@@ -905,8 +984,8 @@ impl Aplicacion {
         egui::CollapsingHeader::new(textos::TITULO_COMPONENTES)
             .default_open(true)
             .show(ui, |ui| {
-                for v in &self.versiones {
-                    ui.label(textos::describir_version(v));
+                for linea in self.lineas_de_componentes() {
+                    ui.add(egui::Label::new(linea).wrap());
                 }
                 ui.add_space(SEPARACION_PEQUENA);
                 ui.label(textos::ETIQUETA_ULTIMA_COMPROBACION);
@@ -916,7 +995,7 @@ impl Aplicacion {
                     ui.label(textos::SIN_COMPROBAR_EN_SESION);
                 } else {
                     for linea in &self.resultado_comprobacion {
-                        ui.label(linea.as_str());
+                        ui.add(egui::Label::new(linea.as_str()).wrap());
                     }
                 }
                 buscar = ui
@@ -951,7 +1030,11 @@ impl Aplicacion {
                                     if ui.button(textos::BOTON_ABRIR_CARPETA).clicked() {
                                         abrir = Some(entrada.carpeta.clone());
                                     }
-                                    ui.label(textos::linea_historial(entrada));
+                                    // Recortada con «…» al ancho que queda
+                                    // junto al botón; entera al pasar el ratón.
+                                    let linea = textos::linea_historial(entrada);
+                                    ui.add(egui::Label::new(linea.as_str()).truncate())
+                                        .on_hover_text(linea);
                                 });
                             });
                         }

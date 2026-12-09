@@ -49,3 +49,13 @@ fn dos_huellas_en_formato_unico_es_ambiguo() {
     let lista = format!("{HUELLA_A}\n{HUELLA_B}\n");
     assert!(buscar(&lista, "x", FormatoHuellas::HuellaUnica).is_none());
 }
+
+#[test]
+fn nombres_de_la_lista_sin_marca_de_modo_binario() {
+    let lista = format!("{HUELLA_A}  yt-dlp.exe\n{HUELLA_B} *yt-dlp_linux\nbasura\n");
+    assert_eq!(
+        nombres(&lista, FormatoHuellas::Sha256sum),
+        vec!["yt-dlp.exe", "yt-dlp_linux"]
+    );
+    assert!(nombres(&lista, FormatoHuellas::HuellaUnica).is_empty());
+}

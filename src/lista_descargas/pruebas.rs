@@ -28,6 +28,7 @@ fn error_simulado() -> Error {
     Error::ProcesoFallido {
         programa: PathBuf::from("yt-dlp"),
         codigo: Some(1),
+        ultimo_error: None,
     }
 }
 

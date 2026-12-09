@@ -1,8 +1,13 @@
 //! Todos los textos que ve el usuario, en un solo sitio y en español.
 
+use std::io;
+use std::path::Path;
+
 use crate::argumentos::{Calidad, Formato, Resolucion};
+use crate::config::{AvisoDeConfiguracion, TipoDeAviso, NOMBRE_ARCHIVO_CONFIGURACION};
 use crate::errores::{Error, MotivoCarpeta, MotivoInvalidez};
 use crate::historial::{EntradaHistorial, ResultadoDescarga};
+use crate::instalador::firma::lector::FalloDeFirma;
 use crate::instalador::ResultadoComprobacion;
 use crate::instalador::{Avance, EventoPreparacion};
 use crate::plataforma::Componente;
@@ -24,6 +29,54 @@ pub const TITULO_ERROR: &str = "CeltDV: error de preparación";
 /// Consejo de la pantalla de error.
 pub const CONSEJO_ERROR: &str =
     "Revisa la conexión a internet y el archivo celtdv.toml, y vuelve a abrir la aplicación.";
+/// Detalle del aviso de configuración cuando una sección aparece como
+/// valor o un valor como sección.
+pub const SECCION_Y_VALOR_CAMBIADOS: &str = "una sección y un valor no se pueden intercambiar";
+
+/// Texto de un aviso de la lectura de `celtdv.toml`.
+pub fn describir_aviso_de_configuracion(aviso: &AvisoDeConfiguracion) -> String {
+    let clave = &aviso.clave;
+    match &aviso.tipo {
+        TipoDeAviso::NoEsToml { detalle } => format!(
+            "{NOMBRE_ARCHIVO_CONFIGURACION} no se puede leer ({detalle}): se usa la configuración por defecto y el archivo no se toca"
+        ),
+        TipoDeAviso::NoEsUtf8 => format!(
+            "{NOMBRE_ARCHIVO_CONFIGURACION} no está guardado en UTF-8: se ha leído cambiando por «�» los caracteres que no se entienden, los valores que los tenían toman su valor por defecto y el archivo no se toca. Guárdalo en UTF-8 para que desaparezca este aviso"
+        ),
+        TipoDeAviso::ValorIlegible => format!(
+            "{NOMBRE_ARCHIVO_CONFIGURACION}: el valor de «{clave}» tiene caracteres que no están en UTF-8; se usa su valor por defecto"
+        ),
+        TipoDeAviso::ClaveDesconocida => format!(
+            "{NOMBRE_ARCHIVO_CONFIGURACION}: se ignora «{clave}», que el programa no conoce"
+        ),
+        TipoDeAviso::ClaveQueFalta => format!(
+            "{NOMBRE_ARCHIVO_CONFIGURACION}: falta «{clave}»; se usa su valor por defecto"
+        ),
+        TipoDeAviso::ValorNoValido { detalle } => format!(
+            "{NOMBRE_ARCHIVO_CONFIGURACION}: el valor de «{clave}» no es válido ({detalle}); se usa el valor por defecto"
+        ),
+    }
+}
+
+/// El repositorio donde se publican las versiones de CeltDV no responde: la
+/// última publicación y la lista dan 404 (GitHub responde así a un
+/// repositorio que no existe o no es público).
+pub fn repositorio_de_versiones_no_disponible(url: &str) -> String {
+    format!(
+        "el repositorio de versiones no existe o no es público ({url}): no se puede saber si hay una versión nueva de CeltDV"
+    )
+}
+
+/// Título del diálogo del sistema cuando la ventana no se puede abrir.
+pub const TITULO_FALLO_DE_VENTANA: &str = "CeltDV no puede abrir su ventana";
+
+/// Texto de ese diálogo, con el detalle técnico al final.
+pub fn fallo_de_la_ventana(detalle: &str) -> String {
+    format!(
+        "CeltDV no ha podido abrir su ventana. La causa más habitual es que el equipo no ofrece OpenGL 2.0 o posterior, que CeltDV necesita para dibujarla: actualiza el controlador de la tarjeta gráfica o, en una máquina virtual, activa la aceleración 3D. Detalle: {detalle}"
+    )
+}
+
 /// Etiqueta del campo de URL.
 pub const ETIQUETA_URL: &str = "URL del vídeo o de la lista de reproducción:";
 /// Texto de ejemplo del campo de URL.
@@ -331,6 +384,40 @@ fn describir_motivo_carpeta(motivo: &MotivoCarpeta) -> String {
     }
 }
 
+/// Explicación de por qué no se acepta una firma.
+fn describir_fallo_de_firma(fallo: FalloDeFirma) -> String {
+    match fallo {
+        FalloDeFirma::Truncada => "faltan datos".into(),
+        FalloDeFirma::DemasiadoGrande => "una longitud supera el máximo admitido".into(),
+        FalloDeFirma::MalFormada => "tiene una forma no admitida".into(),
+        FalloDeFirma::DatosDeMas => "sobran datos".into(),
+        FalloDeFirma::PaqueteInesperado(etiqueta) => {
+            format!("contiene un paquete de tipo {etiqueta} en lugar de una firma")
+        }
+        FalloDeFirma::VersionNoAdmitida(version) => {
+            format!("es de la versión {version} y solo se admite la 4")
+        }
+        FalloDeFirma::TipoNoAdmitido(tipo) => {
+            format!("es de tipo {tipo} y solo se admite la firma de un documento binario")
+        }
+        FalloDeFirma::AlgoritmoNoAdmitido(algoritmo) => {
+            format!("usa el algoritmo {algoritmo} y solo se admite RSA")
+        }
+        FalloDeFirma::HashNoAdmitido(hash) => {
+            format!("usa el hash {hash} y solo se admiten SHA2-256 y SHA2-512")
+        }
+        FalloDeFirma::SubpaqueteCriticoDesconocido(tipo) => {
+            format!("lleva un subpaquete crítico desconocido de tipo {tipo}")
+        }
+        FalloDeFirma::SinHuellaDelEmisor => "no indica bien la huella de quien firma".into(),
+        FalloDeFirma::EmisorDistinto => "está hecha con otra clave".into(),
+        FalloDeFirma::PrefijoDistinto | FalloDeFirma::NoCoincide => {
+            "no corresponde a la lista descargada".into()
+        }
+        FalloDeFirma::ClaveNoValida => "la clave incluida en el programa no se puede leer".into(),
+    }
+}
+
 /// Explicación de un motivo de invalidez.
 fn describir_motivo(motivo: &MotivoInvalidez) -> &'static str {
     match motivo {
@@ -348,8 +435,59 @@ fn describir_motivo(motivo: &MotivoInvalidez) -> &'static str {
             "debe ser un nombre de archivo sin separadores ni «..» y con un «*» como mucho"
         }
         MotivoInvalidez::NombreRemotoNoValido => {
-            "la API de publicaciones devolvió un nombre con separadores o «..»"
+            "GitHub devolvió una etiqueta o un nombre de archivo con separadores o «..»"
         }
+        MotivoInvalidez::PaginaUltimaNoValida => {
+            "debe ser la página de la última publicación, terminada en /releases/latest"
+        }
+    }
+}
+
+/// Prefijo con que Windows marca las rutas extendidas, que devuelve
+/// `canonicalize` y que el usuario no escribe nunca
+/// (https://learn.microsoft.com/windows/win32/fileio/naming-a-file#win32-file-namespaces).
+const PREFIJO_DE_RUTA_EXTENDIDA: &str = r"\\?\";
+
+/// Prefijo extendido de una ruta de red (`\\?\UNC\servidor\...`).
+const PREFIJO_DE_RUTA_EXTENDIDA_DE_RED: &str = r"\\?\UNC\";
+
+/// Comienzo de una ruta de red normal.
+const PREFIJO_DE_RUTA_DE_RED: &str = r"\\";
+
+/// El programa que se quiso lanzar no existe.
+pub const NO_SE_ENCUENTRA_EL_PROGRAMA: &str = "no se encuentra el programa";
+/// No hay permiso para lanzar el programa.
+pub const SIN_PERMISO_PARA_EJECUTAR: &str = "no hay permiso para ejecutarlo";
+
+/// La ruta como la escribiría el usuario: sin el prefijo extendido de
+/// Windows. Lógica pura: trabaja con el texto, igual en todas las
+/// plataformas.
+pub fn ruta_legible(ruta: &Path) -> String {
+    let texto = ruta.display().to_string();
+    if let Some(resto) = texto.strip_prefix(PREFIJO_DE_RUTA_EXTENDIDA_DE_RED) {
+        return format!("{PREFIJO_DE_RUTA_DE_RED}{resto}");
+    }
+    match texto.strip_prefix(PREFIJO_DE_RUTA_EXTENDIDA) {
+        Some(resto) => resto.to_string(),
+        None => texto,
+    }
+}
+
+/// Nombre del programa, sin su carpeta.
+fn nombre_de_programa(programa: &Path) -> String {
+    programa.file_name().map_or_else(
+        || ruta_legible(programa),
+        |nombre| nombre.to_string_lossy().into_owned(),
+    )
+}
+
+/// Por qué no se pudo lanzar un programa, en español en los casos
+/// habituales.
+fn describir_fallo_al_lanzar(origen: &io::Error) -> String {
+    match origen.kind() {
+        io::ErrorKind::NotFound => NO_SE_ENCUENTRA_EL_PROGRAMA.to_string(),
+        io::ErrorKind::PermissionDenied => SIN_PERMISO_PARA_EJECUTAR.to_string(),
+        _ => origen.to_string(),
     }
 }
 
@@ -360,7 +498,7 @@ pub fn describir_error(error: &Error) -> String {
             format!("No se pudo averiguar dónde está el ejecutable: {origen}")
         }
         Error::SinCarpetaPadre { ruta } => {
-            format!("La ruta del ejecutable no tiene carpeta: {}", ruta.display())
+            format!("La ruta del ejecutable no tiene carpeta: {}", ruta_legible(ruta))
         }
         Error::PlataformaNoSoportada {
             sistema,
@@ -370,15 +508,15 @@ pub fn describir_error(error: &Error) -> String {
         ),
         Error::LeerConfiguracion { ruta, origen } => format!(
             "No se pudo leer la configuración {}: {origen}",
-            ruta.display()
+            ruta_legible(ruta)
         ),
         Error::EscribirConfiguracion { ruta, origen } => format!(
             "No se pudo crear la configuración {}: {origen}",
-            ruta.display()
+            ruta_legible(ruta)
         ),
         Error::ConfiguracionMalFormada { ruta, detalle } => format!(
             "La configuración {} no es válida: {detalle}",
-            ruta.display()
+            ruta_legible(ruta)
         ),
         Error::ValorNoValido {
             campo,
@@ -389,7 +527,7 @@ pub fn describir_error(error: &Error) -> String {
             describir_motivo(motivo)
         ),
         Error::CrearCarpeta { ruta, origen } => {
-            format!("No se pudo crear la carpeta {}: {origen}", ruta.display())
+            format!("No se pudo crear la carpeta {}: {origen}", ruta_legible(ruta))
         }
         Error::Red { url, detalle } => format!("Error de red al descargar {url}: {detalle}"),
         Error::EscribirDescarga { url, origen } => {
@@ -402,7 +540,7 @@ pub fn describir_error(error: &Error) -> String {
             "El paquete {url} supera el tamaño máximo configurado ({limite_bytes} bytes)"
         ),
         Error::Disco { ruta, origen } => {
-            format!("Error de disco en {}: {origen}", ruta.display())
+            format!("Error de disco en {}: {origen}", ruta_legible(ruta))
         }
         Error::HuellaNoCoincide {
             archivo,
@@ -410,7 +548,7 @@ pub fn describir_error(error: &Error) -> String {
             obtenida,
         } => format!(
             "La huella sha256 de {} no coincide (esperada {esperada}, obtenida {obtenida}). El archivo se ha borrado por seguridad.",
-            archivo.display()
+            ruta_legible(archivo)
         ),
         Error::HuellaAusenteEnLista { lista, archivo } => format!(
             "La lista oficial de huellas {lista} no contiene la huella de {archivo}; no se instala"
@@ -419,23 +557,47 @@ pub fn describir_error(error: &Error) -> String {
             format!("No se entiende la respuesta de {url}: {detalle}")
         }
         Error::SinPublicacionCompatible { url, patron } => format!(
-            "Ninguna publicación reciente de {url} tiene un archivo «{patron}»"
+            "La lista de huellas {url} no tiene exactamente un archivo «{patron}»"
         ),
+        Error::FirmaNoValida { lista, motivo } => format!(
+            "La firma de la lista oficial de huellas {lista} no es válida ({}); no se instala",
+            describir_fallo_de_firma(*motivo)
+        ),
+        Error::VersionDistinta {
+            programa,
+            esperada,
+            obtenida,
+        } => format!(
+            "{} dice ser la versión «{obtenida}» y se pidió la «{esperada}»; no se instala",
+            nombre_de_programa(programa)
+        ),
+        Error::RedireccionNoValida { url, destino } => match destino {
+            Some(destino) => format!(
+                "{url} no lleva a una publicación de su repositorio, sino a {destino}"
+            ),
+            None => format!("{url} no redirige a ninguna publicación"),
+        },
         Error::ArchivoComprimido { ruta, detalle } => format!(
             "No se pudo leer el archivo comprimido {}: {detalle}",
-            ruta.display()
+            ruta_legible(ruta)
         ),
         Error::BinarioAusente { paquete, binario } => format!(
             "El paquete {} no contiene {binario}",
-            paquete.display()
+            ruta_legible(paquete)
         ),
         Error::LanzarProceso { programa, origen } => format!(
-            "No se pudo ejecutar {}: {origen}",
-            programa.display()
+            "No se pudo ejecutar {}: {}",
+            nombre_de_programa(programa),
+            describir_fallo_al_lanzar(origen)
+        ),
+        Error::SinExploradorDeArchivos { carpeta, probados } => format!(
+            "No hay ningún programa para abrir carpetas (se han probado {}). Ábrela a mano; está en {}. Para que el botón funcione, instala xdg-utils.",
+            probados.join(" y "),
+            ruta_legible(carpeta)
         ),
         Error::HistorialDanado { ruta, detalle } => format!(
             "El historial {} estaba dañado ({detalle}); se ha apartado y se empieza uno nuevo",
-            ruta.display()
+            ruta_legible(ruta)
         ),
         Error::Cancelada => "Descarga cancelada".to_string(),
         Error::DescargaEnCurso => "Ya hay una descarga en curso".to_string(),
@@ -443,10 +605,21 @@ pub fn describir_error(error: &Error) -> String {
         Error::CarpetaDestinoNoValida { ruta, motivo } => {
             format!("La carpeta de destino «{ruta}» no vale: {}", describir_motivo_carpeta(motivo))
         }
-        Error::ProcesoFallido { programa, codigo } => match codigo {
-            Some(c) => format!("{} terminó con el código {c}", programa.display()),
-            None => format!("{} terminó por una señal", programa.display()),
-        },
+        Error::ProcesoFallido {
+            programa,
+            codigo,
+            ultimo_error,
+        } => {
+            let nombre = nombre_de_programa(programa);
+            let final_del_proceso = match codigo {
+                Some(c) => format!("{nombre} terminó con el código {c}"),
+                None => format!("{nombre} terminó por una señal"),
+            };
+            match ultimo_error {
+                Some(causa) => format!("{final_del_proceso}. Causa: {causa}"),
+                None => format!("{final_del_proceso}, sin decir la causa"),
+            }
+        }
     }
 }
 

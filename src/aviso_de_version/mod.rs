@@ -9,8 +9,9 @@
 pub mod descarga_https;
 
 use aviso_version_github::{
-    comprobar, proxy_del_sistema, AjustesDeVersionNueva, AvisoDeVersionNueva, ConsultaDeVersion,
-    ConsultaHttps, FalloDeComprobacion, OrigenDeLasVersiones, ProgramaQueConsulta,
+    comprobar, proxy_del_sistema, ureq, AjustesDeVersionNueva, AvisoDeVersionNueva,
+    ConsultaDeVersion, ConsultaHttps, FalloDeComprobacion, OrigenDeLasVersiones,
+    ProgramaQueConsulta,
 };
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -27,6 +28,22 @@ pub const REPOSITORIO_DE_VERSIONES_POR_DEFECTO: &str = "celtidcs/celtdv";
 
 /// Nombre del hilo de trabajo, para reconocerlo en un depurador o en un volcado.
 const NOMBRE_DEL_HILO: &str = "aviso-de-version";
+
+/// Estado con que GitHub responde a la última publicación de un repositorio
+/// que no tiene ninguna estable, y también al que no existe o no es público
+/// (https://docs.github.com/en/rest/releases/releases#get-the-latest-release).
+const ESTADO_SIN_PUBLICACION_ESTABLE: u16 = 404;
+
+/// Final de la dirección de la última publicación que construye la
+/// biblioteca (`…/releases/latest`).
+const FINAL_DE_LA_ULTIMA: &str = "/latest";
+
+/// Lo que sustituye a [`FINAL_DE_LA_ULTIMA`] para pedir la lista con una sola
+/// publicación, la más reciente (`…/releases?per_page=1`,
+/// https://docs.github.com/en/rest/releases/releases#list-releases). Con un
+/// repositorio que no existe la lista también da 404; con uno sin
+/// publicaciones, una lista vacía.
+const FINAL_DE_LA_LISTA: &str = "?per_page=1";
 
 /// Lo que el programa guarda en sus preferencias sobre el aviso de versión nueva.
 ///
@@ -119,10 +136,8 @@ where
     let hilo = thread::Builder::new()
         .name(NOMBRE_DEL_HILO.to_string())
         .spawn(move || {
-            let aviso = decidir(
-                comprobar(version_local, &origen, consulta.as_ref()),
-                &registrar_en_el_hilo,
-            );
+            let resultado = comprobar(version_local, &origen, consulta.as_ref());
+            let aviso = decidir(resultado, &origen, consulta.as_ref(), &registrar_en_el_hilo);
             // Si el programa ya cerró el receptor, nadie espera el resultado: no es un fallo.
             let _ = enviar.send(aviso);
         });
@@ -136,15 +151,80 @@ where
 }
 
 /// Convierte el resultado de la biblioteca en lo que espera la interfaz, registrando el
-/// fallo si lo hay.
+/// fallo si lo hay. Que el repositorio no tenga todavía ninguna publicación estable no es
+/// un fallo: no hay nada más nuevo que avisar.
 fn decidir(
     resultado: Result<Option<AvisoDeVersionNueva>, FalloDeComprobacion>,
+    origen: &OrigenDeLasVersiones,
+    consulta: &dyn ConsultaDeVersion,
     registrar: &Registro,
 ) -> ResultadoDeVersion {
     resultado.unwrap_or_else(|fallo| {
-        registrar(&fallo);
+        if !es_sin_publicacion_estable(&fallo) {
+            registrar(&fallo);
+            return None;
+        }
+        match lista_de_publicaciones(origen, consulta) {
+            ListaDePublicaciones::SinEstables => {}
+            ListaDePublicaciones::NoExiste => registrar(
+                &crate::textos::repositorio_de_versiones_no_disponible(&origen.url_de_consulta()),
+            ),
+            ListaDePublicaciones::ConEstablesOIlegible => registrar(&fallo),
+        }
         None
     })
+}
+
+/// Lo que dice la lista de publicaciones cuando la última da 404.
+#[derive(Debug, PartialEq, Eq)]
+enum ListaDePublicaciones {
+    /// La lista existe y no tiene ninguna publicación estable.
+    SinEstables,
+    /// La lista también da 404: el repositorio no existe o no es público.
+    NoExiste,
+    /// Tiene alguna estable, no se entiende o falla por otra causa.
+    ConEstablesOIlegible,
+}
+
+/// Si el fallo es el estado con que GitHub responde cuando no hay publicación estable.
+/// La biblioteca lo entrega con el texto del error de ureq.
+fn es_sin_publicacion_estable(fallo: &FalloDeComprobacion) -> bool {
+    let esperado = ureq::Error::StatusCode(ESTADO_SIN_PUBLICACION_ESTABLE).to_string();
+    matches!(fallo, FalloDeComprobacion::Red(texto) if *texto == esperado)
+}
+
+/// Pide la publicación más reciente de la lista y dice qué hay. Si la lista no se puede
+/// pedir por otra causa o no se entiende, no se puede afirmar nada y el fallo original se
+/// registra.
+fn lista_de_publicaciones(
+    origen: &OrigenDeLasVersiones,
+    consulta: &dyn ConsultaDeVersion,
+) -> ListaDePublicaciones {
+    let ultima = origen.url_de_consulta();
+    let Some(base) = ultima.strip_suffix(FINAL_DE_LA_ULTIMA) else {
+        return ListaDePublicaciones::ConEstablesOIlegible;
+    };
+    match consulta.pedir(&format!("{base}{FINAL_DE_LA_LISTA}")) {
+        Ok(texto) if lista_sin_estables(&texto) => ListaDePublicaciones::SinEstables,
+        Err(fallo) if es_sin_publicacion_estable(&fallo) => ListaDePublicaciones::NoExiste,
+        _ => ListaDePublicaciones::ConEstablesOIlegible,
+    }
+}
+
+/// Campos que se leen de cada publicación de la lista.
+#[derive(Deserialize)]
+struct PublicacionDeLaLista {
+    #[serde(default)]
+    draft: bool,
+    #[serde(default)]
+    prerelease: bool,
+}
+
+/// Si el texto es una lista JSON de publicaciones sin ninguna estable (ni borrador ni
+/// previa).
+fn lista_sin_estables(texto: &str) -> bool {
+    serde_json::from_str::<Vec<PublicacionDeLaLista>>(texto)
+        .is_ok_and(|lista| lista.iter().all(|p| p.draft || p.prerelease))
 }
 
 #[cfg(test)]

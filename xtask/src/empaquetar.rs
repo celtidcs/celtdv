@@ -8,9 +8,13 @@
 //!    la raíz y `documentation/` entera en su propia carpeta: así las rutas
 //!    que nombra la documentación son las mismas en el repositorio y en el
 //!    paquete.
+//!    En Linux, además, la entrada de escritorio y el icono PNG
+//!    (`escritorio`).
 //! 3. Instala yt-dlp, ffmpeg y deno con el mismo instalador del programa
 //!    (huella sha256 de la lista oficial y prueba de ejecución).
-//! 4. Descarga las licencias de los componentes (`xtask/empaquetado.toml`).
+//! 4. Copia las licencias de los componentes desde el repositorio y
+//!    comprueba la huella fijada de cada una (`xtask/empaquetado.toml`), sin
+//!    usar la red.
 //! 5. Deja solo lo que se publica y lo comprime: zip en Windows, tar.gz en
 //!    Linux. Muestra la ruta y la huella sha256 del paquete.
 
@@ -19,17 +23,12 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use celtdv::aviso_de_version::descarga_https::DescargadorHttps;
-use celtdv::config::{
-    self, UrlHttps, NOMBRE_ARCHIVO_CONFIGURACION, TEXTO_CONFIGURACION_POR_DEFECTO,
-};
-use celtdv::instalador::descarga::FuenteDePaquetes;
+use celtdv::config::{NOMBRE_ARCHIVO_CONFIGURACION, TEXTO_CONFIGURACION_POR_DEFECTO};
 use celtdv::plataforma::Plataforma;
 use celtdv::servicio::Contexto;
-use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
-use crate::{carpeta_target, Resultado};
+use crate::{carpeta_target, escritorio, licencias, Resultado};
 
 /// Nombre del programa en el paquete.
 pub const NOMBRE: &str = "celtdv";
@@ -49,20 +48,6 @@ const ARCHIVOS_DEL_PROGRAMA: [(&str, &str); 2] =
 /// Carpeta de la documentación: se copia entera, con su mismo nombre y su
 /// estructura, dentro del paquete.
 pub const CARPETA_DOCUMENTACION: &str = "documentation";
-
-/// Configuración del empaquetado.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Empaquetado {
-    licencias: Vec<Licencia>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Licencia {
-    archivo: String,
-    url: UrlHttps,
-}
 
 /// Nombre del ejecutable en la plataforma.
 pub fn nombre_ejecutable(plataforma: Plataforma) -> String {
@@ -110,6 +95,9 @@ pub fn ejecutar(raiz: &Path) -> Resultado<()> {
         &raiz.join(CARPETA_DOCUMENTACION),
         &montaje.join(CARPETA_DOCUMENTACION),
     )?;
+    if plataforma == Plataforma::Linux {
+        escritorio::escribir(&montaje)?;
+    }
 
     let contexto =
         Contexto::desde_ejecutable(&montaje.join(&ejecutable)).map_err(|e| e.to_string())?;
@@ -127,7 +115,12 @@ pub fn ejecutar(raiz: &Path) -> Resultado<()> {
             return Err(e.to_string());
         }
     }
-    descargar_licencias(raiz, &contexto.carpetas().datos().join(CARPETA_LICENCIAS))?;
+    let empaquetado = licencias::leer(licencias::TEXTO_DEL_EMPAQUETADO)?;
+    licencias::copiar(
+        raiz,
+        &empaquetado,
+        &contexto.carpetas().datos().join(CARPETA_LICENCIAS),
+    )?;
     dejar_solo_lo_publicable(contexto.carpetas())?;
 
     let paquete = salida.join(nombre_paquete(plataforma));
@@ -167,31 +160,6 @@ fn compilar(raiz: &Path) -> Resultado<()> {
     } else {
         Err(format!("cargo build terminó con {estado}"))
     }
-}
-
-fn descargar_licencias(raiz: &Path, destino: &Path) -> Resultado<()> {
-    let ruta = raiz.join("xtask").join("empaquetado.toml");
-    let texto = fs::read_to_string(&ruta).map_err(|e| error_disco(&ruta, &e))?;
-    let empaquetado: Empaquetado =
-        toml::from_str(&texto).map_err(|e| format!("{}: {e}", ruta.display()))?;
-    let general = config::por_defecto().map_err(|e| e.to_string())?.general;
-    let fuente = DescargadorHttps::nuevo(&general);
-    fs::create_dir_all(destino).map_err(|e| error_disco(destino, &e))?;
-    for licencia in &empaquetado.licencias {
-        if !celtdv::config::es_nombre_simple(&licencia.archivo) {
-            return Err(format!(
-                "nombre de licencia no válido: {}",
-                licencia.archivo
-            ));
-        }
-        let mut bytes = Vec::new();
-        fuente
-            .descargar(&licencia.url, &mut bytes, &mut |_, _| {})
-            .map_err(|e| e.to_string())?;
-        escribir(&destino.join(&licencia.archivo), &bytes)?;
-        println!("licencia: {}", licencia.archivo);
-    }
-    Ok(())
 }
 
 /// Borra de la carpeta de datos lo que no se publica: cachés, temporales y

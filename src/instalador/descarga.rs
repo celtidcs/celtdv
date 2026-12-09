@@ -30,4 +30,14 @@ pub trait FuenteDePaquetes {
         destino: &mut dyn Write,
         progreso: AvisoProgreso<'_>,
     ) -> Resultado<u64>;
+
+    /// Pide `url` sin seguir redirecciones.
+    ///
+    /// # Devuelve
+    /// El destino de la redirección (cabecera `Location`), o `None` si la
+    /// respuesta no es una redirección.
+    ///
+    /// # Errores
+    /// [`crate::errores::Error::Red`] o `RespuestaHttp`.
+    fn redireccion(&self, url: &UrlHttps) -> Resultado<Option<String>>;
 }

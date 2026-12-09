@@ -177,7 +177,7 @@ impl AplicacionInspeccionable for Adaptador {
             "altura_maxima": app.altura_maxima(),
             "descarga": estado_descarga(app.estado_descarga()),
             "comprobando": app.comprobando(),
-            "versiones": app.versiones().iter().map(textos::describir_version).collect::<Vec<_>>(),
+            "versiones": app.lineas_de_componentes(),
             "historial": app.historial().len(),
             "dialogos_nativos": app.dialogos_nativos(),
         })

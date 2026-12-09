@@ -27,6 +27,41 @@ pub struct EstadoComponente {
     pub sha256: Option<String>,
     /// Segundos Unix de la última consulta a la API de publicaciones.
     pub ultima_comprobacion: Option<u64>,
+    /// Nombre del archivo oficial instalado. Falta en los estados que
+    /// escribieron versiones anteriores.
+    #[serde(default)]
+    pub archivo: Option<String>,
+}
+
+/// Etiqueta que FFmpeg-Builds pone a todas sus publicaciones diarias
+/// (https://github.com/BtbN/FFmpeg-Builds/releases/tag/latest): no dice la
+/// versión, que va en el nombre del archivo, tras el nombre del programa y
+/// antes de la etiqueta (`ffmpeg-n8.1-latest-linux64-gpl-8.1.tar.xz`).
+pub const ETIQUETA_SIN_VERSION: &str = "latest";
+
+/// Separador de los tramos del nombre del archivo de FFmpeg-Builds.
+const SEPARADOR_DEL_NOMBRE: char = '-';
+
+impl EstadoComponente {
+    /// La versión que se muestra al usuario: la etiqueta o, si la etiqueta
+    /// es [`ETIQUETA_SIN_VERSION`], el tramo del nombre del archivo que va
+    /// justo antes de ella (`n8.1`). Lógica pura.
+    pub fn version_visible(&self) -> Option<String> {
+        let etiqueta = self.version.as_deref()?;
+        if etiqueta != ETIQUETA_SIN_VERSION {
+            return Some(etiqueta.to_string());
+        }
+        let desde_el_archivo = self.archivo.as_deref().and_then(|archivo| {
+            let tramos: Vec<&str> = archivo.split(SEPARADOR_DEL_NOMBRE).collect();
+            let posicion = tramos.iter().position(|t| *t == ETIQUETA_SIN_VERSION)?;
+            posicion
+                .checked_sub(1)
+                .filter(|anterior| *anterior > 0)
+                .and_then(|anterior| tramos.get(anterior))
+                .map(|tramo| (*tramo).to_string())
+        });
+        Some(desde_el_archivo.unwrap_or_else(|| etiqueta.to_string()))
+    }
 }
 
 /// Ruta del archivo de estado de `componente` en la carpeta de binarios.

@@ -13,7 +13,7 @@ El segundo es guardar solo el audio. Con la opción Solo audio, CeltDV extrae el
 
 El tercero es descargar listas de reproducción enteras o en parte. Si la dirección es una lista, CeltDV muestra sus vídeos con una casilla cada uno, para que marques los que quieras, y los descarga en orden, uno detrás de otro, con una resolución máxima común para todos.
 
-El cuarto es tener las herramientas siempre al día sin hacer nada. Cada cierto tiempo CeltDV mira si hay versiones nuevas de yt-dlp, ffmpeg y deno, las descarga de sus publicaciones oficiales, comprueba su huella sha256 con la lista que publica cada proyecto y, antes de sustituir la versión que tenías, prueba que la nueva funciona.
+El cuarto es tener las herramientas siempre al día sin hacer nada. Cada cierto tiempo CeltDV mira si hay versiones nuevas de yt-dlp, ffmpeg y deno, las descarga de sus publicaciones oficiales, comprueba su huella sha256 con la lista que publica cada proyecto, y en el caso de yt-dlp también la firma de esa lista, y, antes de sustituir la versión que tenías, prueba que la nueva funciona.
 
 Además, puedes detener una descarga en cualquier momento sin que queden archivos a medias, y todo lo que descargas queda anotado en un historial desde el que puedes abrir la carpeta de cada descarga.
 
@@ -26,7 +26,7 @@ No descarga lo que yt-dlp no sabe descargar. CeltDV no habla directamente con ni
 
 No convierte el vídeo a otro formato. CeltDV guarda el vídeo con los mismos códecs con los que lo ofrece el sitio, sin recodificarlo, para no perder calidad ni tiempo, y siempre en un archivo mkv, un formato abierto y muy extendido que admite cualquier códec. Casi todos los reproductores lo abren, pero si tienes un aparato antiguo que solo lee mp4, tendrás que convertirlo tú con otro programa.
 
-No verifica la firma criptográfica de las herramientas, solo su huella sha256 oficial. El motivo está explicado en documentation/features.md, y los demás límites conocidos, en documentation/defectos-conocidos.md.
+De ffmpeg y deno solo puede comprobar la huella sha256 oficial, porque no firman sus publicaciones; la firma de yt-dlp sí se comprueba. El detalle está en documentation/features.md, y los demás límites conocidos, en documentation/defectos-conocidos.md.
 
 
 Puesta en marcha
@@ -70,6 +70,6 @@ Saludos a todo el mundo.
 
 Licencia
 
-CeltDV es software libre, publicado con la licencia GPL-3.0 o posterior. El texto íntegro está en el archivo LICENSE, que también va en el paquete portable. El aviso de versión nueva usa la biblioteca aviso-version-github, del mismo autor y con la misma licencia, incluida en la carpeta bibliotecas, y el modo de inspección de la ventana usa la biblioteca inspeccion-egui, del mismo autor, con la misma licencia y en la misma carpeta. Según sus manifiestos, las dependencias de red tienen licencias permisivas: ureq y ureq-proto son MIT o Apache-2.0; rustls, Apache-2.0, ISC o MIT; rustls-webpki, ISC; rustls-pki-types, MIT o Apache-2.0; webpki-roots, CDLA-Permissive-2.0; ring, Apache-2.0 e ISC; y winreg, que solo se usa en Windows, MIT. Las herramientas que trae el paquete tienen sus propias licencias, que el paquete incluye en su carpeta de licencias: yt-dlp es de dominio público con The Unlicense, deno es MIT y la compilación de ffmpeg es la variante gpl de BtbN.
+CeltDV es software libre, publicado con la licencia GPL-3.0 o posterior. El texto íntegro está en el archivo LICENSE, que también va en el paquete portable. El aviso de versión nueva usa la biblioteca aviso-version-github, del mismo autor y con la misma licencia, incluida en la carpeta bibliotecas, y el modo de inspección de la ventana usa la biblioteca inspeccion-egui, del mismo autor, con la misma licencia y en la misma carpeta. Según sus manifiestos, las dependencias de red tienen licencias permisivas: ureq y ureq-proto son MIT o Apache-2.0; rustls, Apache-2.0, ISC o MIT; rustls-webpki, ISC; rustls-pki-types, MIT o Apache-2.0; webpki-roots, CDLA-Permissive-2.0; ring, Apache-2.0 e ISC; y winreg, que solo se usa en Windows, MIT. La firma de yt-dlp se comprueba con rsa, MIT o Apache-2.0. Las herramientas que trae el paquete tienen sus propias licencias, que el paquete incluye en su carpeta de licencias: yt-dlp es de dominio público con The Unlicense, deno es MIT y la compilación de ffmpeg es la variante gpl de FFmpeg-Builds.
 
 En corto: puedes usar el programa para lo que quieras, estudiar cómo funciona por dentro, modificarlo y repartirlo. La única condición es que si repartes una versión modificada, publiques también su código, con esta misma licencia.

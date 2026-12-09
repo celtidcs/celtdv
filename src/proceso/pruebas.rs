@@ -86,3 +86,158 @@ fn detener_durante_la_ejecucion_la_corta() {
     assert!(matches!(resultado, Err(Error::Cancelada)), "{resultado:?}");
     assert!(inicio.elapsed() < LIMITE_DETENCION);
 }
+
+#[test]
+fn la_ultima_linea_de_error_de_yt_dlp_es_la_causa() {
+    let salida = "WARNING: [youtube] reintentando\nERROR: primero\n  ERROR: [generic] Unable to download webpage  \nfin\n";
+    assert_eq!(
+        ultima_linea_de_error(salida).as_deref(),
+        Some("ERROR: [generic] Unable to download webpage")
+    );
+    assert_eq!(ultima_linea_de_error("WARNING: nada grave\n"), None);
+}
+
+#[test]
+fn el_receptor_guarda_la_ultima_linea_de_error_y_las_pasa_todas() {
+    let recibidas: Arc<Mutex<Vec<LineaSalida>>> = Arc::default();
+    let copia = Arc::clone(&recibidas);
+    let receptor: ReceptorLineas = Arc::new(move |linea| {
+        copia
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(linea);
+    });
+    let ultimo: Arc<Mutex<Option<String>>> = Arc::default();
+    let envuelto = con_ultimo_error(receptor, Arc::clone(&ultimo));
+    envuelto(LineaSalida::Aviso("ERROR: uno".into()));
+    envuelto(LineaSalida::Normal(
+        "ERROR: en la salida normal no cuenta".into(),
+    ));
+    envuelto(LineaSalida::Aviso("WARNING: aviso".into()));
+    assert_eq!(bloquear_opcion(&ultimo).as_deref(), Some("ERROR: uno"));
+    assert_eq!(
+        recibidas
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len(),
+        3
+    );
+}
+
+fn exploradores_de_prueba() -> Vec<Explorador> {
+    vec![
+        (PathBuf::from("xdg-open"), Vec::new()),
+        (PathBuf::from("gio"), vec![OsString::from("open")]),
+    ]
+}
+
+#[test]
+fn si_no_hay_xdg_open_se_abre_con_gio_open() {
+    let carpeta = Path::new("descargas");
+    let mut llamadas: Vec<(PathBuf, Vec<OsString>)> = Vec::new();
+    let resultado = abrir_con(
+        carpeta,
+        &exploradores_de_prueba(),
+        &mut |programa, argumentos| {
+            llamadas.push((programa.to_path_buf(), argumentos.to_vec()));
+            if programa == Path::new("xdg-open") {
+                Err(std::io::Error::from(std::io::ErrorKind::NotFound))
+            } else {
+                Ok(())
+            }
+        },
+    );
+    assert!(resultado.is_ok(), "{resultado:?}");
+    assert_eq!(
+        llamadas,
+        vec![
+            (PathBuf::from("xdg-open"), vec![OsString::from("descargas")]),
+            (
+                PathBuf::from("gio"),
+                vec![OsString::from("open"), OsString::from("descargas")]
+            ),
+        ]
+    );
+}
+
+#[test]
+fn sin_ningun_explorador_se_explica_en_espanol_con_la_ruta_y_una_sola_vez() {
+    let carpeta = Path::new("descargas").join("videos");
+    let resultado = abrir_con(&carpeta, &exploradores_de_prueba(), &mut |_, _| {
+        Err(std::io::Error::from(std::io::ErrorKind::NotFound))
+    });
+    let Err(error) = resultado else {
+        panic!("sin exploradores no se puede abrir");
+    };
+    let texto = error.to_string();
+    assert!(texto.contains("xdg-open y gio"), "{texto}");
+    assert!(
+        texto.contains(&crate::textos::ruta_legible(&carpeta)),
+        "{texto}"
+    );
+    assert!(!texto.contains("os error"), "{texto}");
+    let linea = crate::registro::componer_linea(0, "abrir carpeta", &error);
+    assert!(!linea.contains(" <- "), "{linea}");
+}
+
+#[test]
+fn un_explorador_que_existe_y_falla_no_prueba_el_siguiente() {
+    let mut intentos = 0;
+    let resultado = abrir_con(Path::new("d"), &exploradores_de_prueba(), &mut |_, _| {
+        intentos += 1;
+        Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+    });
+    assert!(matches!(resultado, Err(Error::LanzarProceso { .. })));
+    assert_eq!(intentos, 1);
+}
+
+/// Programa del sistema que escribe una línea de error como las de yt-dlp
+/// y termina con el código 1.
+#[cfg(unix)]
+fn orden_que_falla() -> OrdenYtDlp {
+    OrdenYtDlp {
+        programa: PathBuf::from("/bin/sh"),
+        argumentos: vec![
+            "-c".into(),
+            "echo '[info] trabajando'; echo 'ERROR: sin conexion' >&2; exit 1".into(),
+        ],
+        cache_deno: std::env::temp_dir(),
+    }
+}
+
+#[cfg(windows)]
+fn orden_que_falla() -> OrdenYtDlp {
+    OrdenYtDlp {
+        programa: en_sistema(&["System32", "cmd.exe"]),
+        argumentos: vec![
+            "/C".into(),
+            "echo [info] trabajando& echo ERROR: sin conexion 1>&2& exit 1".into(),
+        ],
+        cache_deno: std::env::temp_dir(),
+    }
+}
+
+fn causa(resultado: Resultado<impl std::fmt::Debug>) -> Option<String> {
+    match resultado {
+        Err(Error::ProcesoFallido {
+            codigo: Some(1),
+            ultimo_error,
+            ..
+        }) => ultimo_error,
+        otro => panic!("se esperaba un fallo con el código 1: {otro:?}"),
+    }
+}
+
+#[test]
+fn el_fallo_de_una_descarga_lleva_la_ultima_linea_de_error() {
+    let resultado = ejecutar(&orden_que_falla(), sin_lineas(), &ControlProceso::nuevo());
+    assert_eq!(causa(resultado).as_deref(), Some("ERROR: sin conexion"));
+}
+
+#[test]
+fn el_fallo_de_una_consulta_lleva_la_ultima_linea_de_error() {
+    assert_eq!(
+        causa(consultar(&orden_que_falla())).as_deref(),
+        Some("ERROR: sin conexion")
+    );
+}

@@ -5,7 +5,7 @@ CeltDV no fija versiones de sus herramientas: instala la última publicación of
 
 yt-dlp
 
-yt-dlp es el motor de descarga de vídeo. Sus publicaciones se consultan en la API de GitHub (https://api.github.com/repos/yt-dlp/yt-dlp/releases), y los archivos que se descargan son yt-dlp.exe en Windows y yt-dlp_linux en Linux. Las huellas están en el archivo SHA2-256SUMS de cada publicación. Se comprueba cada 24 horas. Su licencia es The Unlicense, de dominio público. CeltDV lo lanza como un proceso hijo, por su ruta completa, y lee su salida por tuberías.
+yt-dlp es el motor de descarga de vídeo. Su última publicación sale de la redirección de https://github.com/yt-dlp/yt-dlp/releases/latest, y los archivos que se descargan son yt-dlp.exe en Windows y yt-dlp_linux en Linux. Las huellas están en el archivo SHA2-256SUMS de cada publicación, firmado en SHA2-256SUMS.sig con la clave de yt-dlp, que CeltDV comprueba antes de usarlo. Se comprueba cada 24 horas. Su licencia es The Unlicense, de dominio público. CeltDV lo lanza como un proceso hijo, por su ruta completa, y lee su salida por tuberías.
 
 CeltDV le pasa los argumentos uno a uno, sin ninguna consola en medio, y los construye siempre así.
 
@@ -26,16 +26,16 @@ Siempre termina con dos guiones y la dirección del vídeo, para que nunca se pu
 
 ffmpeg
 
-ffmpeg mezcla el vídeo y el audio, cambia el contenedor sin recodificar y convierte el audio a mp3; ffprobe, que viene con él, analiza los archivos. Se usa la compilación de BtbN (https://github.com/BtbN/FFmpeg-Builds). Sus publicaciones se consultan en la API de GitHub (https://api.github.com/repos/BtbN/FFmpeg-Builds/releases), con etiquetas que empiezan por autobuild, y los archivos que se descargan son el zip win64-gpl-8.1 en Windows y el tar.xz linux64-gpl-8.1 en Linux. Las huellas están en el archivo checksums.sha256 de cada publicación. Se comprueba cada 30 días.
+ffmpeg mezcla el vídeo y el audio, cambia el contenedor sin recodificar y convierte el audio a mp3; ffprobe, que viene con él, analiza los archivos. Se usa la compilación de FFmpeg-Builds (https://github.com/FFmpeg-Builds/FFmpeg-Builds), al que hoy redirige el antiguo repositorio de BtbN. Su última publicación sale de la redirección de https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/latest y lleva siempre la etiqueta latest, y los archivos que se descargan son el zip win64-gpl-8.1 en Windows y el tar.xz linux64-gpl-8.1 en Linux. Las huellas están en el archivo checksums.sha256 de la publicación. Como la etiqueta no cambia, se actualiza cuando cambia la huella oficial del archivo. Se comprueba cada 30 días.
 
-Su licencia es la de la variante gpl de BtbN. Qué versión de la GPL aplica no se ha encontrado en su README, así que el paquete incluye la nota de licencias de FFmpeg y los textos de la GPL 2 y 3. A ffmpeg no lo llama CeltDV sino yt-dlp.
+Su licencia es la de la variante gpl de FFmpeg-Builds. Qué versión de la GPL aplica no se ha encontrado en su README, así que el paquete incluye la nota de licencias de FFmpeg y los textos de la GPL 2 y 3 publicados por la FSF. A ffmpeg no lo llama CeltDV sino yt-dlp.
 
-Se eligió la compilación de BtbN porque publica compilaciones estáticas para Windows y Linux con un archivo de huellas por publicación. La rama 8.1 se fija en el nombre del archivo para no saltar a otra versión mayor sin probarla antes.
+Se eligió la compilación de FFmpeg-Builds porque publica compilaciones estáticas para Windows y Linux con un archivo de huellas por publicación. La rama 8.1 se fija en el nombre del archivo para no saltar a otra versión mayor sin probarla antes.
 
 
 deno
 
-deno es el motor de JavaScript que yt-dlp necesita para resolver los retos de YouTube (https://github.com/yt-dlp/yt-dlp/wiki/EJS). Sus publicaciones se consultan en la API de GitHub (https://api.github.com/repos/denoland/deno/releases), y los archivos que se descargan son deno-x86_64-pc-windows-msvc.zip en Windows y deno-x86_64-unknown-linux-gnu.zip en Linux. La huella de cada paquete está en un archivo con su mismo nombre y la terminación .sha256sum, en la misma publicación. Se comprueba cada 30 días. Su licencia es MIT. Lo llama yt-dlp, y su caché va a la carpeta portable gracias a la variable DENO_DIR.
+deno es el motor de JavaScript que yt-dlp necesita para resolver los retos de YouTube (https://github.com/yt-dlp/yt-dlp/wiki/EJS). Su última publicación sale de la redirección de https://github.com/denoland/deno/releases/latest, y los archivos que se descargan son deno-x86_64-pc-windows-msvc.zip en Windows y deno-x86_64-unknown-linux-gnu.zip en Linux. La huella de cada paquete está en un archivo con su mismo nombre y la terminación .sha256sum, en la misma publicación. Se comprueba cada 30 días. Su licencia es MIT. Lo llama yt-dlp, y su caché va a la carpeta portable gracias a la variable DENO_DIR.
 
 
 GitHub y el aviso de versión nueva

@@ -1,0 +1,3 @@
+# Textos fijados por su huella sha256 (xtask/empaquetado.toml): sin
+# conversión de finales de línea al sacarlos del repositorio.
+recursos/licencias/* -text

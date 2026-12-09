@@ -30,9 +30,9 @@ Las dos bibliotecas de la carpeta bibliotecas se prueban con su propio Cargo.loc
 
 Crear y probar el paquete
 
-Para crear el paquete portable, ejecuta cargo xtask empaquetar. La tarea compila en modo de publicación, copia el README.md y la documentación, descarga y comprueba yt-dlp, ffmpeg y deno, añade sus licencias y crea el paquete en la carpeta paquete dentro de target, o dentro de la carpeta que indique la variable CARGO_TARGET_DIR si la tienes definida. Al terminar muestra la ruta del paquete y su huella sha256.
+Para crear el paquete portable, ejecuta cargo xtask empaquetar. La tarea compila en modo de publicación, copia el README.md y la documentación, descarga y comprueba yt-dlp, ffmpeg y deno, copia sus licencias desde la carpeta recursos/licencias del repositorio, comprobando la huella sha256 de cada una frente a la fijada en xtask/empaquetado.toml y sin descargarlas, y crea el paquete en la carpeta paquete dentro de target, o dentro de la carpeta que indique la variable CARGO_TARGET_DIR si la tienes definida. Al terminar muestra la ruta del paquete y su huella sha256.
 
-Para probarlo, ejecuta cargo xtask probar-paquete seguido de la ruta del paquete. La tarea lo descomprime en una carpeta nueva y comprueba que está completo, que cada documento que nombra la documentación está dentro del paquete y que cada herramienta arranca, y después abre CeltDV en modo de inspección, le pide su estado y lo cierra.
+Para probarlo, ejecuta cargo xtask probar-paquete seguido de la ruta del paquete. La tarea lo descomprime en una carpeta nueva y comprueba que está completo, que lleva exactamente las licencias fijadas, cada una con su huella, que cada documento que nombra la documentación está dentro del paquete y que cada herramienta arranca, y después abre CeltDV en modo de inspección, le pide su estado y lo cierra.
 
 
 Ejecutar

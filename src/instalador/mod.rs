@@ -2,12 +2,16 @@
 //! (yt-dlp, ffmpeg y deno) en la carpeta de binarios junto al ejecutable.
 //!
 //! La instalación inicial y la actualización siguen el mismo camino:
-//! 1. Se decide si toca consultar la API de publicaciones
-//!    ([`decision::toca_comprobar`]).
-//! 2. Se elige la publicación y el archivo ([`publicaciones::elegir`]) y se
-//!    decide si es posterior a la instalada ([`decision::hay_que_actualizar`]).
-//! 3. Se descarga la lista oficial de huellas de esa publicación y se toma la
-//!    del archivo ([`lista_huellas::buscar`]). Si falta, no se instala.
+//! 1. Se decide si toca comprobar ([`decision::toca_comprobar`]).
+//! 2. La etiqueta de la última publicación sale de la redirección de su
+//!    página ([`publicaciones::etiqueta_de_la_redireccion`]), sin la API de
+//!    GitHub.
+//! 3. Se descarga la lista oficial de huellas de esa publicación y, si el
+//!    publicador la firma, se comprueba su firma ([`firma`]); si no es
+//!    válida, no se instala. Se elige el archivo ([`publicaciones::elegir`])
+//!    y se toma su huella ([`lista_huellas::buscar`]); si falta, no se
+//!    instala. Se decide si sustituye a lo instalado
+//!    ([`decision::hay_que_actualizar`]).
 //! 4. Se descarga el archivo a la carpeta de temporales calculando su sha256
 //!    al vuelo; si no coincide, se borra y no se instala.
 //! 5. Los binarios se escriben junto a los actuales con el sufijo
@@ -21,6 +25,7 @@ pub mod decision;
 pub mod descarga;
 pub mod estado;
 pub mod extraccion;
+pub mod firma;
 pub mod huella;
 pub mod lista_huellas;
 pub mod publicaciones;
@@ -38,6 +43,7 @@ use crate::rutas::CarpetasPortables;
 
 use descarga::FuenteDePaquetes;
 use estado::EstadoComponente;
+use firma::VerificadorDeFirmas;
 use huella::EscritorConHuella;
 use publicaciones::Eleccion;
 use sustitucion::ParNuevo;
@@ -59,6 +65,12 @@ const PASO_PORCENTAJE: u64 = 10;
 /// Bytes entre dos avisos cuando el servidor no anuncia el tamaño: 10 MB.
 const PASO_BYTES_SIN_TOTAL: u64 = 10_000_000;
 
+/// Bytes máximos de una lista de huellas o de su firma. La mayor de las
+/// tres, la de yt-dlp, ocupa 1,6 KB y su firma 566 bytes (publicación
+/// 2026.12.06); 1 MiB deja margen y no deja que una respuesta anómala llene
+/// la memoria.
+const BYTES_MAXIMOS_DE_LISTA: usize = 1024 * 1024;
+
 /// Porcentaje completo.
 const CIEN_POR_CIEN: u64 = 100;
 
@@ -69,11 +81,12 @@ const MODO_EJECUTABLE: u32 = 0o755;
 
 /// Comprueba que un binario recién descargado ejecuta.
 pub trait ProbadorBinarios {
-    /// Ejecuta `binario` con `argumentos` y espera a que termine.
+    /// Ejecuta `binario` con `argumentos`, espera a que termine y devuelve
+    /// lo que escribió en la salida estándar.
     ///
     /// # Errores
     /// [`Error::LanzarProceso`] o [`Error::ProcesoFallido`].
-    fn probar(&self, binario: &Path, argumentos: &[&str]) -> Resultado<()>;
+    fn probar(&self, binario: &Path, argumentos: &[&str]) -> Resultado<String>;
 }
 
 /// Hito de la preparación, para informar a la interfaz.
@@ -97,6 +110,20 @@ pub enum EventoPreparacion {
     Extrayendo(Componente),
     /// Componente instalado o actualizado.
     Instalado(Componente),
+}
+
+impl EventoPreparacion {
+    /// El componente al que se refiere el hito.
+    pub fn componente(&self) -> Componente {
+        match self {
+            EventoPreparacion::Comprobando(c)
+            | EventoPreparacion::HuellaVerificada(c)
+            | EventoPreparacion::Extrayendo(c)
+            | EventoPreparacion::Instalado(c) => *c,
+            EventoPreparacion::Descargando { componente, .. }
+            | EventoPreparacion::Progreso { componente, .. } => *componente,
+        }
+    }
 }
 
 /// Avance de una descarga.
@@ -178,6 +205,7 @@ pub fn crear_carpetas(carpetas: &CarpetasPortables) -> Resultado<()> {
 pub struct Instalador<'a> {
     fuente: &'a dyn FuenteDePaquetes,
     probador: &'a dyn ProbadorBinarios,
+    firmas: &'a dyn VerificadorDeFirmas,
     configuracion: &'a Configuracion,
     plataforma: Plataforma,
     carpetas: &'a CarpetasPortables,
@@ -190,6 +218,8 @@ impl<'a> Instalador<'a> {
     /// # Parámetros
     /// - `fuente`: origen de los archivos (HTTPS en producción).
     /// - `probador`: comprueba que un binario nuevo ejecuta.
+    /// - `firmas`: comprueba la firma de las listas de huellas
+    ///   ([`firma::FirmasOficiales`] en producción).
     /// - `configuracion`: orígenes de los componentes.
     /// - `plataforma`: plataforma de destino.
     /// - `carpetas`: carpetas portables.
@@ -198,6 +228,7 @@ impl<'a> Instalador<'a> {
     pub fn nuevo(
         fuente: &'a dyn FuenteDePaquetes,
         probador: &'a dyn ProbadorBinarios,
+        firmas: &'a dyn VerificadorDeFirmas,
         configuracion: &'a Configuracion,
         plataforma: Plataforma,
         carpetas: &'a CarpetasPortables,
@@ -206,6 +237,7 @@ impl<'a> Instalador<'a> {
         Self {
             fuente,
             probador,
+            firmas,
             configuracion,
             plataforma,
             carpetas,
@@ -298,23 +330,56 @@ impl<'a> Instalador<'a> {
         ahora: u64,
         aviso: &mut dyn FnMut(EventoPreparacion),
     ) -> Resultado<ResultadoComprobacion> {
-        let eleccion = self.buscar_publicacion(componente)?;
+        let (eleccion, huella_oficial) = self.buscar_publicacion(componente)?;
         let instalada = estado.version.as_deref().filter(|_| instalado);
-        if !decision::hay_que_actualizar(instalada, &eleccion.etiqueta) {
+        let instalada_con_huella = instalada.map(|v| (v, estado.sha256.as_deref()));
+        // Un componente con lista firmada no vuelve nunca atrás: ni a una
+        // versión anterior ni a la misma con otro archivo, aunque la firma
+        // sea válida (una lista antigua bien firmada sigue siéndolo).
+        let actualizar = if firma::clave_exigida(componente).is_some() {
+            decision::es_posterior(instalada, &eleccion.etiqueta)
+        } else {
+            decision::hay_que_actualizar(
+                instalada_con_huella,
+                &eleccion.etiqueta,
+                huella_oficial.como_texto(),
+            )
+        };
+        if !actualizar {
+            // Con la misma etiqueta y la misma huella es el mismo archivo
+            // oficial, cuyo nombre se anota si el estado aún no lo tenía.
+            let mismo_archivo = instalada_con_huella
+                == Some((
+                    eleccion.etiqueta.as_str(),
+                    Some(huella_oficial.como_texto()),
+                ));
             let al_dia = EstadoComponente {
                 ultima_comprobacion: Some(ahora),
+                archivo: if mismo_archivo {
+                    Some(eleccion.archivo.clone())
+                } else {
+                    estado.archivo.clone()
+                },
                 ..estado.clone()
             };
             estado::escribir(self.carpetas.binarios(), componente, &al_dia)?;
             return Ok(ResultadoComprobacion::AlDia);
         }
-        let huella_oficial = self.huella_oficial(componente, &eleccion)?;
+        let nuevo_estado = EstadoComponente {
+            version: Some(eleccion.etiqueta.clone()),
+            sha256: Some(huella_oficial.como_texto().to_string()),
+            ultima_comprobacion: Some(ahora),
+            archivo: Some(eleccion.archivo.clone()),
+        };
+        let version_nueva = nuevo_estado
+            .version_visible()
+            .unwrap_or_else(|| eleccion.etiqueta.clone());
         aviso(EventoPreparacion::Descargando {
             componente,
-            version: eleccion.etiqueta.clone(),
+            version: version_nueva.clone(),
         });
         let nuevos = self.preparar_nuevos(componente, &eleccion, &huella_oficial, aviso)?;
-        if let Err(error) = self.probar_nuevos(componente, &nuevos) {
+        if let Err(error) = self.probar_nuevos(componente, &nuevos, &eleccion.etiqueta) {
             borrar_nuevos(&nuevos);
             return Err(error);
         }
@@ -326,40 +391,51 @@ impl<'a> Instalador<'a> {
             borrar_nuevos(&nuevos);
             return Err(error);
         }
-        let nuevo_estado = EstadoComponente {
-            version: Some(eleccion.etiqueta.clone()),
-            sha256: Some(huella_oficial.como_texto().to_string()),
-            ultima_comprobacion: Some(ahora),
-        };
         estado::escribir(self.carpetas.binarios(), componente, &nuevo_estado)?;
         aviso(EventoPreparacion::Instalado(componente));
         Ok(ResultadoComprobacion::Actualizado {
-            anterior: instalada.map(str::to_string),
-            nueva: eleccion.etiqueta,
+            anterior: instalada.and_then(|_| estado.version_visible()),
+            nueva: version_nueva,
         })
     }
 
-    /// Consulta la API y elige publicación y archivo.
-    fn buscar_publicacion(&self, componente: Componente) -> Resultado<Eleccion> {
+    /// Averigua la última publicación por la redirección de su página, lee
+    /// su lista oficial de huellas (con la firma comprobada si el publicador
+    /// firma) y elige el archivo y su huella.
+    fn buscar_publicacion(&self, componente: Componente) -> Resultado<(Eleccion, HuellaSha256)> {
         let origen = self.configuracion.componentes.de(componente);
-        let texto = descargar_texto(self.fuente, &origen.api_releases)?;
-        let lista = publicaciones::interpretar(&texto, origen.api_releases.como_texto())?;
-        publicaciones::elegir(&lista, origen, self.plataforma)
+        let destino = self.fuente.redireccion(origen.pagina_ultima.como_url())?;
+        let etiqueta = publicaciones::etiqueta_de_la_redireccion(origen, destino.as_deref())?;
+        let publicacion = publicaciones::publicacion(origen, self.plataforma, etiqueta)?;
+        let lista = self.lista_oficial(componente, &publicacion.url_lista_huellas)?;
+        let eleccion = publicaciones::elegir(origen, self.plataforma, &publicacion, &lista)?;
+        let huella = lista_huellas::buscar(&lista, &eleccion.archivo, origen.formato_huellas)
+            .ok_or_else(|| Error::HuellaAusenteEnLista {
+                lista: publicacion.url_lista_huellas.como_texto().to_string(),
+                archivo: eleccion.archivo.clone(),
+            })?;
+        Ok((eleccion, huella))
     }
 
-    /// Descarga la lista oficial de huellas y toma la del archivo elegido.
-    fn huella_oficial(
-        &self,
-        componente: Componente,
-        eleccion: &Eleccion,
-    ) -> Resultado<HuellaSha256> {
-        let origen = self.configuracion.componentes.de(componente);
-        let texto = descargar_texto(self.fuente, &eleccion.url_lista_huellas)?;
-        lista_huellas::buscar(&texto, &eleccion.archivo, origen.formato_huellas).ok_or_else(|| {
-            Error::HuellaAusenteEnLista {
-                lista: eleccion.url_lista_huellas.como_texto().to_string(),
-                archivo: eleccion.archivo.clone(),
-            }
+    /// Descarga la lista oficial de huellas. Si el publicador del componente
+    /// firma sus listas ([`firma::clave_exigida`]), descarga también la firma
+    /// y la comprueba: sin firma válida no hay lista (falla cerrada).
+    fn lista_oficial(&self, componente: Componente, url: &UrlHttps) -> Resultado<String> {
+        let lista = descargar_pequeno(self.fuente, url)?;
+        if let Some(clave) = firma::clave_exigida(componente) {
+            let url_firma =
+                UrlHttps::try_from(format!("{}{}", url.como_texto(), firma::SUFIJO_DE_FIRMA))?;
+            let bytes_firma = descargar_pequeno(self.fuente, &url_firma)?;
+            self.firmas
+                .verificar(&clave, &lista, &bytes_firma)
+                .map_err(|motivo| Error::FirmaNoValida {
+                    lista: url.como_texto().to_string(),
+                    motivo,
+                })?;
+        }
+        String::from_utf8(lista).map_err(|e| Error::RespuestaApiNoValida {
+            url: url.como_texto().to_string(),
+            detalle: e.to_string(),
         })
     }
 
@@ -434,10 +510,29 @@ impl<'a> Instalador<'a> {
     }
 
     /// Comprueba que cada binario nuevo ejecuta.
-    fn probar_nuevos(&self, componente: Componente, nuevos: &[ParNuevo]) -> Resultado<()> {
+    /// Ejecuta cada binario nuevo. Si el componente tiene lista firmada, la
+    /// versión que dice el binario tiene que ser la etiqueta de la
+    /// publicación pedida: la firma cubre la lista, no la versión.
+    fn probar_nuevos(
+        &self,
+        componente: Componente,
+        nuevos: &[ParNuevo],
+        etiqueta: &str,
+    ) -> Resultado<()> {
         nuevos.iter().try_for_each(|par| {
-            self.probador
-                .probar(&par.nuevo, componente.argumentos_version())
+            let salida = self
+                .probador
+                .probar(&par.nuevo, componente.argumentos_version())?;
+            if firma::clave_exigida(componente).is_some()
+                && !decision::version_coincide(&salida, etiqueta)
+            {
+                return Err(Error::VersionDistinta {
+                    programa: par.nuevo.clone(),
+                    esperada: etiqueta.to_string(),
+                    obtenida: salida.trim().to_string(),
+                });
+            }
+            Ok(())
         })
     }
 }
@@ -481,14 +576,35 @@ fn tomar_cerrojo(cerrojo: &Mutex<()>) -> Option<MutexGuard<'_, ()>> {
     }
 }
 
-/// Descarga un texto pequeño (respuesta de la API o lista de huellas).
-fn descargar_texto(fuente: &dyn FuenteDePaquetes, url: &UrlHttps) -> Resultado<String> {
-    let mut bytes = Vec::new();
-    fuente.descargar(url, &mut bytes, &mut |_, _| {})?;
-    String::from_utf8(bytes).map_err(|e| Error::RespuestaApiNoValida {
-        url: url.como_texto().to_string(),
-        detalle: e.to_string(),
-    })
+/// Descarga un archivo pequeño (una lista de huellas o su firma) en
+/// memoria, como mucho [`BYTES_MAXIMOS_DE_LISTA`].
+fn descargar_pequeno(fuente: &dyn FuenteDePaquetes, url: &UrlHttps) -> Resultado<Vec<u8>> {
+    let mut destino = EscritorAcotado {
+        bytes: Vec::new(),
+        maximo: BYTES_MAXIMOS_DE_LISTA,
+    };
+    fuente.descargar(url, &mut destino, &mut |_, _| {})?;
+    Ok(destino.bytes)
+}
+
+/// Escritor en memoria que falla al pasar de `maximo` bytes.
+struct EscritorAcotado {
+    bytes: Vec<u8>,
+    maximo: usize,
+}
+
+impl io::Write for EscritorAcotado {
+    fn write(&mut self, datos: &[u8]) -> io::Result<usize> {
+        if self.bytes.len().saturating_add(datos.len()) > self.maximo {
+            return Err(io::Error::other("la lista supera el tamaño máximo"));
+        }
+        self.bytes.extend_from_slice(datos);
+        Ok(datos.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 /// Descarga `url` en `ruta_destino` y comprueba su huella.

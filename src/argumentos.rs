@@ -147,6 +147,30 @@ pub struct PeticionDescarga {
     pub formato: Formato,
 }
 
+/// Comienzo de la línea con que yt-dlp anuncia cada `--print-to-file`
+/// («[info] Writing '<plantilla>' to: <archivo>», función `print_to_file`
+/// de https://github.com/yt-dlp/yt-dlp/blob/master/yt_dlp/YoutubeDL.py).
+const AVISO_DE_PRINT_TO_FILE: &str = "[info] Writing ";
+
+/// Separador entre la plantilla y el archivo en esa línea.
+const SEPARADOR_DEL_ARCHIVO: &str = " to: ";
+
+/// Indica si `linea` es el aviso interno de yt-dlp de que escribe en
+/// `archivo_rutas_finales`, que no interesa al usuario. Se compara el
+/// nombre del archivo, no la ruta entera, porque yt-dlp puede escribirla de
+/// otra forma. Lógica pura.
+pub fn es_linea_interna(linea: &str, archivo_rutas_finales: &Path) -> bool {
+    let Some(resto) = linea.trim_end().strip_prefix(AVISO_DE_PRINT_TO_FILE) else {
+        return false;
+    };
+    let Some(nombre) = archivo_rutas_finales.file_name() else {
+        return false;
+    };
+    resto
+        .rsplit_once(SEPARADOR_DEL_ARCHIVO)
+        .is_some_and(|(_, archivo)| Path::new(archivo).file_name() == Some(nombre))
+}
+
 /// Ruta escrita como plantilla de yt-dlp literal: cada `%` se dobla. Se usa
 /// en el archivo de `--print-to-file`, que yt-dlp trata como plantilla
 /// («FILE uses the same syntax as the output template», README de yt-dlp).

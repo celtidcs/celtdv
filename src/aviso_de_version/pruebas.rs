@@ -8,7 +8,7 @@ use super::{
 };
 use aviso_version_github::{
     AjustesDeVersionNueva, ConsultaDeVersion, FalloDeComprobacion, OrigenDeLasVersiones,
-    ProgramaQueConsulta,
+    ProgramaQueConsulta, URL_API_DE_GITHUB,
 };
 use std::cell::Cell;
 use std::sync::{Arc, Mutex};
@@ -174,4 +174,127 @@ fn la_configuracion_por_defecto_trae_la_seccion_de_fabrica() {
         configuracion.aviso_de_version,
         PreferenciasDeVersion::default()
     );
+}
+
+/// Texto con que la biblioteca entrega un estado HTTP de error: el de ureq.
+fn fallo_de_estado(estado: u16) -> FalloDeComprobacion {
+    FalloDeComprobacion::Red(aviso_version_github::ureq::Error::StatusCode(estado).to_string())
+}
+
+/// Consulta falsa que responde según la dirección: la última publicación
+/// (`…/releases/latest`) o la lista de publicaciones. Guarda las
+/// direcciones pedidas.
+struct ConsultaPorDireccion {
+    ultima: Result<String, FalloDeComprobacion>,
+    lista: Result<String, FalloDeComprobacion>,
+    pedidas: Arc<Mutex<Vec<String>>>,
+}
+
+impl ConsultaDeVersion for ConsultaPorDireccion {
+    fn pedir(&self, url: &str) -> Result<String, FalloDeComprobacion> {
+        if let Ok(mut pedidas) = self.pedidas.lock() {
+            pedidas.push(url.to_string());
+        }
+        if url.ends_with("/latest") {
+            self.ultima.clone()
+        } else {
+            self.lista.clone()
+        }
+    }
+}
+
+/// Arranca con las respuestas dadas para la última publicación y para la
+/// lista, y devuelve lo que llegó, lo registrado y las direcciones pedidas.
+fn arrancar_con_lista(
+    ultima: Result<String, FalloDeComprobacion>,
+    lista: Result<String, FalloDeComprobacion>,
+) -> (Option<Option<String>>, Vec<String>, Vec<String>) {
+    let (registro, apuntes) = registro_de_prueba();
+    let pedidas = Arc::new(Mutex::new(Vec::new()));
+    let para_la_consulta = Arc::clone(&pedidas);
+    let canal = arrancar(
+        &PreferenciasDeVersion::default(),
+        VERSION_LOCAL,
+        move |_origen: &OrigenDeLasVersiones| -> Box<dyn ConsultaDeVersion> {
+            Box::new(ConsultaPorDireccion {
+                ultima,
+                lista,
+                pedidas: para_la_consulta,
+            })
+        },
+        registro,
+    );
+    let llegado = canal.map(|recibir| {
+        recibir
+            .recv()
+            .expect("el hilo tiene que enviar un resultado")
+            .map(|aviso| aviso.version)
+    });
+    let registrado = apuntes.lock().expect("registro no envenenado").clone();
+    let pedidas = pedidas.lock().expect("lista no envenenada").clone();
+    (llegado, registrado, pedidas)
+}
+
+/// Un repositorio público sin ninguna publicación: GitHub responde 404 a
+/// releases/latest y una lista vacía a releases (medido el 2026-12-07 con
+/// octocat/Hello-World). No es un fallo: ni aviso ni registro.
+#[test]
+fn sin_publicaciones_no_es_un_fallo() {
+    let (llegado, registrado, pedidas) =
+        arrancar_con_lista(Err(fallo_de_estado(404)), Ok("[]".to_string()));
+    assert_eq!(llegado, Some(None));
+    assert!(registrado.is_empty(), "no es un fallo: {registrado:?}");
+    assert_eq!(
+        pedidas,
+        vec![
+            format!("{URL_API_DE_GITHUB}/repos/{REPOSITORIO_DE_VERSIONES_POR_DEFECTO}/releases/latest"),
+            format!("{URL_API_DE_GITHUB}/repos/{REPOSITORIO_DE_VERSIONES_POR_DEFECTO}/releases?per_page=1"),
+        ]
+    );
+}
+
+/// Con solo publicaciones previas o borradores tampoco hay una estable que
+/// comparar: no es un fallo.
+#[test]
+fn solo_publicaciones_previas_no_es_un_fallo() {
+    let previas = r#"[{"tag_name":"v9.0.0-rc.1","prerelease":true,"draft":false}]"#;
+    let (llegado, registrado, _) =
+        arrancar_con_lista(Err(fallo_de_estado(404)), Ok(previas.to_string()));
+    assert_eq!(llegado, Some(None));
+    assert!(registrado.is_empty(), "no es un fallo: {registrado:?}");
+}
+
+/// Si la lista también da 404, el repositorio no existe o no es público: se
+/// registra eso, en español, y no un «fallo de red».
+#[test]
+fn repositorio_que_no_existe_se_registra_como_tal() {
+    let (llegado, registrado, pedidas) =
+        arrancar_con_lista(Err(fallo_de_estado(404)), Err(fallo_de_estado(404)));
+    assert_eq!(llegado, Some(None));
+    assert_eq!(registrado.len(), 1, "{registrado:?}");
+    assert!(
+        registrado[0].contains("no existe o no es público"),
+        "{registrado:?}"
+    );
+    assert!(registrado[0].contains(&pedidas[0]), "{registrado:?}");
+    assert!(!registrado[0].contains("fallo de red"), "{registrado:?}");
+}
+
+/// Si la lista trae una publicación estable, el 404 no se explica por falta
+/// de publicaciones: se registra.
+#[test]
+fn un_404_con_publicaciones_estables_se_registra() {
+    let estable = r#"[{"tag_name":"v1.0.0","prerelease":false,"draft":false}]"#;
+    let (_, registrado, _) = arrancar_con_lista(Err(fallo_de_estado(404)), Ok(estable.to_string()));
+    assert_eq!(registrado.len(), 1, "{registrado:?}");
+}
+
+/// Otro estado de error se registra como siempre y no se pide la lista.
+#[test]
+fn otro_estado_se_registra_sin_pedir_la_lista() {
+    let (llegado, registrado, pedidas) =
+        arrancar_con_lista(Err(fallo_de_estado(500)), Ok("[]".to_string()));
+    assert_eq!(llegado, Some(None));
+    assert_eq!(registrado, vec![fallo_de_estado(500).to_string()]);
+    assert_eq!(pedidas.len(), 1, "{pedidas:?}");
 }

@@ -22,7 +22,7 @@ members = [".", "xtask"]
 # Única declaración de la versión del programa (Semantic Versioning). celtdv
 # y xtask la heredan (https://doc.rust-lang.org/cargo/reference/workspaces.html#the-package-table).
 [workspace.package]
-version = "0.3.0"
+version = "0.4.0"
 
 [dependencies]
 # Bibliotecas propias, copias íntegras de una etiqueta (no se editan aquí).
@@ -38,10 +38,16 @@ eframe = { version = "0.37", default-features = false, features = ["accesskit", 
 winit = "0.30"
 rfd = "0.15"
 dirs = "5"
-# Solo deflate: es la compresión de los ZIP de ffmpeg (BtbN) y deno.
+# Solo deflate: es la compresión de los ZIP de ffmpeg (FFmpeg-Builds) y deno.
 zip = { version = "9", default-features = false, features = ["deflate"] }
 # Huellas sha256 de los paquetes descargados.
 sha2 = "0.10"
+# Firma de la lista de huellas de yt-dlp (RSA, PKCS #1 v1.5). La 0.10 es la
+# primera con la corrección de RUSTSEC-2023-0071 (https://rustsec.org/advisories/RUSTSEC-2023-0071.html);
+# Rust puro, sin bibliotecas del sistema. Solo se usa para comprobar firmas.
+rsa = { version = "0.10", default-features = false, features = ["pkcs1v15"] }
+# Armadura ASCII de la clave pública de yt-dlp. Ya viene en el árbol con ureq.
+base64 = "0.23"
 # ffmpeg para Linux se publica como tar.xz: tar lee el contenedor y
 # lzma-rs (Rust puro, sin liblzma del sistema) descomprime xz.
 tar = { version = "0.4", default-features = false }
@@ -62,6 +68,9 @@ embed-resource = "3"
 
 [dev-dependencies]
 tempfile = "3"
+# Solo en pruebas: calcula la huella v4 de la clave fijada (RFC 9580, apartado 5.5.4.2
+# usa SHA-1) para comprobar la constante HUELLA_DE_YT_DLP.
+sha1 = "0.10"
 
 [profile.release]
 opt-level = 3
