@@ -61,13 +61,7 @@ pub struct ClaveFijada {
 /// `componente`, o `None` si su publicador no firma. Es una decisión del
 /// programa, no de la configuración: no se puede desactivar.
 pub fn clave_exigida(componente: Componente) -> Option<ClaveFijada> {
-    match componente {
-        Componente::YtDlp => Some(ClaveFijada {
-            armadura: CLAVE_DE_YT_DLP,
-            huella: HUELLA_DE_YT_DLP,
-        }),
-        Componente::Ffmpeg | Componente::Deno => None,
-    }
+    componente.descriptor().clave_exigida
 }
 
 /// Comprueba la firma de una lista de huellas. El instalador la recibe

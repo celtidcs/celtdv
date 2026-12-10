@@ -1,6 +1,7 @@
 //! Pruebas de `config`.
 
 use super::*;
+use crate::plataforma::Componente;
 
 #[test]
 fn la_configuracion_por_defecto_es_valida() {
@@ -26,11 +27,15 @@ fn los_origenes_por_defecto_son_https() {
             .starts_with("https://github.com/"));
     }
     assert_eq!(
-        c.componentes.yt_dlp.segundos_entre_comprobaciones(),
+        c.componentes
+            .de(Componente::YtDlp)
+            .segundos_entre_comprobaciones(),
         24 * 3600
     );
     assert_eq!(
-        c.componentes.ffmpeg.segundos_entre_comprobaciones(),
+        c.componentes
+            .de(Componente::Ffmpeg)
+            .segundos_entre_comprobaciones(),
         30 * 24 * 3600
     );
 }
@@ -116,7 +121,7 @@ fn un_archivo_del_usuario_no_valido_se_lee_con_avisos_y_no_se_toca() {
     let Ok(leida) = cargar_o_crear(&ruta) else {
         panic!("un archivo con errores no impide arrancar");
     };
-    assert!(!leida.avisos.is_empty());
+    assert_ne!(leida.avisos.len(), 0);
     assert_eq!(
         leida.configuracion.general.segundos_espera_conexion.get(),
         30
@@ -175,7 +180,7 @@ fn ffmpeg_sale_del_repositorio_nuevo_de_ffmpeg_builds() {
     let Ok(c) = por_defecto() else {
         panic!("configuración por defecto inválida");
     };
-    let ffmpeg = &c.componentes.ffmpeg;
+    let ffmpeg = c.componentes.de(Componente::Ffmpeg);
     assert_eq!(
         ffmpeg.pagina_ultima.como_url().como_texto(),
         "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/latest"
@@ -312,4 +317,37 @@ fn un_archivo_que_no_es_texto_usa_la_configuracion_por_defecto_y_avisa() {
         30
     );
     assert_eq!(fs::read(&ruta).ok(), Some(basura));
+}
+
+#[test]
+fn el_repositorio_por_defecto_es_el_de_la_identidad_del_programa() {
+    let linea = format!("repositorio = \"{}\"", crate::identidad::REPOSITORIO);
+    assert!(TEXTO_CONFIGURACION_POR_DEFECTO.contains(&linea));
+}
+
+/// Y12: la sección de componentes tiene que tener uno por componente de la
+/// tabla, ni más ni menos.
+#[test]
+fn los_componentes_tienen_que_ser_los_de_la_tabla() {
+    let Ok(c) = por_defecto() else {
+        panic!("configuración por defecto");
+    };
+    let origen = c.componentes.de(Componente::Deno).clone();
+    let completos: BTreeMap<String, OrigenComponente> = crate::componentes::DESCRIPTORES
+        .iter()
+        .map(|d| (d.clave_de_configuracion.to_string(), origen.clone()))
+        .collect();
+    assert!(Componentes::try_from(completos.clone()).is_ok());
+    let mut sin_ffmpeg = completos.clone();
+    sin_ffmpeg.remove("ffmpeg");
+    assert!(matches!(
+        Componentes::try_from(sin_ffmpeg),
+        Err(Error::ValorNoValido { valor, .. }) if valor == "ffmpeg"
+    ));
+    let mut con_otro = completos;
+    con_otro.insert("otro".into(), origen);
+    assert!(matches!(
+        Componentes::try_from(con_otro),
+        Err(Error::ValorNoValido { valor, .. }) if valor == "otro"
+    ));
 }

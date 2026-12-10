@@ -13,6 +13,7 @@
 //! entiende, lo que falta y lo que no es válido toma el valor por defecto,
 //! con un aviso, y el programa arranca igual.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::num::NonZeroU64;
@@ -20,13 +21,14 @@ use std::path::{Component, Path};
 
 use serde::Deserialize;
 
+use crate::componentes::DESCRIPTORES;
 use crate::errores::{Error, MotivoInvalidez, Resultado};
 use crate::plataforma::{Componente, Plataforma};
 
 mod fusion;
 pub use fusion::{
-    analizar_bytes_tolerante, analizar_tolerante, AvisoDeConfiguracion, ConfiguracionLeida,
-    TipoDeAviso,
+    analizar_bytes_tolerante, analizar_tolerante, avisos_de_origen, AvisoDeConfiguracion,
+    ConfiguracionLeida, TipoDeAviso, SERVIDOR_OFICIAL,
 };
 
 /// Nombre del archivo de configuración, junto al ejecutable. No puede estar
@@ -45,7 +47,10 @@ const CIFRAS_HEXADECIMALES_SHA256: usize = 64;
 const PREFIJO_HTTPS: &str = "https://";
 
 /// Bytes por megabyte (10^6, como los tamaños que publica GitHub).
-const BYTES_POR_MEGABYTE: u64 = 1_000_000;
+pub const BYTES_POR_MEGABYTE: u64 = 1_000_000;
+
+/// Sección de `celtdv.toml` con los orígenes de los componentes.
+const SECCION_COMPONENTES: &str = "componentes";
 
 /// Huella sha256 en minúsculas, validada.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -89,6 +94,16 @@ impl UrlHttps {
     /// Devuelve la dirección.
     pub fn como_texto(&self) -> &str {
         &self.0
+    }
+
+    /// El servidor de la dirección: lo que va tras `https://` hasta la
+    /// primera `/`, `:`, `?` o `#`, sin el usuario si lo hubiera.
+    #[must_use]
+    pub fn servidor(&self) -> &str {
+        let resto = self.0.strip_prefix(PREFIJO_HTTPS).unwrap_or(&self.0);
+        let autoridad = resto.split(['/', '?', '#']).next().unwrap_or(resto);
+        let sin_usuario = autoridad.rsplit('@').next().unwrap_or(autoridad);
+        sin_usuario.split(':').next().unwrap_or(sin_usuario)
     }
 }
 
@@ -207,6 +222,17 @@ pub struct General {
     pub segundos_espera_total_paquete: NonZeroU64,
     /// Tamaño máximo de un paquete, en megabytes.
     pub megabytes_maximos_por_paquete: NonZeroU64,
+    /// Tamaño máximo de cada binario al descomprimir un paquete, en
+    /// megabytes.
+    pub megabytes_maximos_por_binario: NonZeroU64,
+    /// Tamaño a partir del cual el registro de errores se rota, en
+    /// megabytes.
+    pub megabytes_maximos_del_registro: NonZeroU64,
+    /// Segundos máximos de una petición pequeña (redirección, lista de
+    /// huellas o firma).
+    pub segundos_espera_total_lista: NonZeroU64,
+    /// Segundos máximos de una consulta de formatos o de una lista.
+    pub segundos_maximos_de_consulta: NonZeroU64,
     /// Carpeta de destino propuesta al abrir; vacía = «Descargas».
     pub carpeta_destino_inicial: String,
 }
@@ -215,6 +241,20 @@ impl General {
     /// Tamaño máximo de un paquete, en bytes.
     pub fn bytes_maximos_por_paquete(&self) -> u64 {
         self.megabytes_maximos_por_paquete
+            .get()
+            .saturating_mul(BYTES_POR_MEGABYTE)
+    }
+
+    /// Tamaño a partir del cual se rota el registro de errores, en bytes.
+    pub fn bytes_maximos_del_registro(&self) -> u64 {
+        self.megabytes_maximos_del_registro
+            .get()
+            .saturating_mul(BYTES_POR_MEGABYTE)
+    }
+
+    /// Tamaño máximo de cada binario descomprimido, en bytes.
+    pub fn bytes_maximos_por_binario(&self) -> u64 {
+        self.megabytes_maximos_por_binario
             .get()
             .saturating_mul(BYTES_POR_MEGABYTE)
     }
@@ -391,33 +431,54 @@ impl OrigenComponente {
     pub fn segundos_entre_comprobaciones(&self) -> u64 {
         self.horas_entre_comprobaciones
             .get()
-            .saturating_mul(SEGUNDOS_POR_HORA)
+            .saturating_mul(crate::calendario::SEGUNDOS_POR_HORA)
     }
 }
 
-/// Segundos que tiene una hora.
-const SEGUNDOS_POR_HORA: u64 = 3600;
-
-/// Orígenes de las tres dependencias externas.
+/// Orígenes de los componentes, uno por fila de
+/// [`crate::componentes::DESCRIPTORES`]. En `celtdv.toml` es la sección
+/// `[componentes]`, con una subsección por clave de configuración.
+///
+/// Invariante: tiene un origen por componente, en el orden de la tabla.
 #[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Componentes {
-    /// yt-dlp.
-    pub yt_dlp: OrigenComponente,
-    /// ffmpeg (incluye ffprobe).
-    pub ffmpeg: OrigenComponente,
-    /// deno, motor de JavaScript para yt-dlp.
-    pub deno: OrigenComponente,
-}
+#[serde(try_from = "BTreeMap<String, OrigenComponente>")]
+pub struct Componentes(Vec<OrigenComponente>);
 
 impl Componentes {
     /// Devuelve el origen de un componente.
     pub fn de(&self, componente: Componente) -> &OrigenComponente {
-        match componente {
-            Componente::YtDlp => &self.yt_dlp,
-            Componente::Ffmpeg => &self.ffmpeg,
-            Componente::Deno => &self.deno,
+        &self.0[componente as usize]
+    }
+}
+
+impl TryFrom<BTreeMap<String, OrigenComponente>> for Componentes {
+    type Error = Error;
+
+    /// Toma de `origenes` uno por componente de la tabla.
+    ///
+    /// # Errores
+    /// [`Error::ValorNoValido`] si falta alguno o sobra una clave.
+    fn try_from(mut origenes: BTreeMap<String, OrigenComponente>) -> Resultado<Self> {
+        let incompletos = |valor: String| Error::ValorNoValido {
+            campo: SECCION_COMPONENTES.to_string(),
+            valor,
+            motivo: MotivoInvalidez::ComponentesIncompletos,
+        };
+        let mut ordenados = Vec::with_capacity(DESCRIPTORES.len());
+        let mut faltan = Vec::new();
+        for descriptor in &DESCRIPTORES {
+            match origenes.remove(descriptor.clave_de_configuracion) {
+                Some(origen) => ordenados.push(origen),
+                None => faltan.push(descriptor.clave_de_configuracion),
+            }
         }
+        if let Some(sobra) = origenes.into_keys().next() {
+            return Err(incompletos(sobra));
+        }
+        if !faltan.is_empty() {
+            return Err(incompletos(faltan.join(", ")));
+        }
+        Ok(Self(ordenados))
     }
 }
 

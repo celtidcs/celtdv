@@ -2,7 +2,7 @@
 //!
 //! [`FuenteDePaquetes`] es la abstracción que usa el instalador; en
 //! producción se usa el descargador HTTPS de
-//! [`crate::aviso_de_version::descarga_https`] y en las pruebas una fuente
+//! [`crate::red::descarga_https`] y en las pruebas una fuente
 //! simulada sin red.
 
 use std::io::Write;
@@ -39,5 +39,15 @@ pub trait FuenteDePaquetes {
     ///
     /// # Errores
     /// [`crate::errores::Error::Red`] o `RespuestaHttp`.
+    /// Descarga una respuesta pequeña (una lista de huellas o su firma).
+    /// Por defecto es [`FuenteDePaquetes::descargar`] sin progreso; el
+    /// descargador real le da un tiempo máximo más corto.
+    ///
+    /// # Errores
+    /// Los de [`FuenteDePaquetes::descargar`].
+    fn descargar_pequeno(&self, url: &UrlHttps, destino: &mut dyn Write) -> Resultado<u64> {
+        self.descargar(url, destino, &mut |_, _| {})
+    }
+
     fn redireccion(&self, url: &UrlHttps) -> Resultado<Option<String>>;
 }

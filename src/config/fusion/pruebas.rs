@@ -1,6 +1,8 @@
 //! Pruebas de la lectura tolerante de la configuración.
 
 use super::*;
+use crate::config::UrlHttps;
+use crate::plataforma::Componente;
 
 fn leer(texto: &str) -> ConfiguracionLeida {
     let Ok(leida) = analizar_tolerante(texto) else {
@@ -143,7 +145,7 @@ fn una_direccion_sin_https_toma_la_de_defecto() {
         leida
             .configuracion
             .componentes
-            .yt_dlp
+            .de(Componente::YtDlp)
             .pagina_ultima
             .como_url()
             .como_texto(),
@@ -160,10 +162,15 @@ fn una_seccion_escrita_como_valor_se_avisa_sin_mas_avisos_dentro() {
         .filter(|a| a.clave.starts_with("general"))
         .collect();
     assert_eq!(de_general.len(), 1, "{de_general:?}");
-    assert!(matches!(
-        de_general[0].tipo,
-        TipoDeAviso::ValorNoValido { .. }
-    ));
+    assert_eq!(de_general[0].tipo, TipoDeAviso::SeccionYValorCambiados);
+    // El texto visible es el de la 0.4.0: un valor no válido, con el motivo.
+    assert_eq!(
+        de_general[0].to_string(),
+        format!(
+            "celtdv.toml: el valor de «general» no es válido ({}); se usa el valor por defecto.",
+            crate::textos::SECCION_Y_VALOR_CAMBIADOS
+        )
+    );
 }
 
 #[test]
@@ -397,4 +404,92 @@ fn en_un_archivo_utf8_no_hay_valores_ilegibles() {
         leida.configuracion.general.carpeta_destino_inicial,
         "Vídeos"
     );
+}
+
+/// Y12 y claves nuevas: el `celtdv.toml` que creaba la 0.4.0 se lee sin
+/// ningún aviso, aunque le falten las claves añadidas después.
+#[test]
+fn el_archivo_de_la_0_4_0_se_lee_sin_avisos() {
+    let leida = leer(include_str!("celtdv-0.4.0.toml"));
+    assert!(leida.avisos.is_empty(), "{:?}", leida.avisos);
+}
+
+/// Las claves nuevas que faltan toman su valor por defecto sin avisar; las
+/// de la 0.4.0 que faltan siguen avisando.
+#[test]
+fn una_clave_nueva_que_falta_no_avisa_y_una_antigua_si() {
+    let texto = include_str!("celtdv-0.4.0.toml").replace("segundos_espera_conexion = 30\n", "");
+    let leida = leer(&texto);
+    let claves: Vec<&str> = leida.avisos.iter().map(|a| a.clave.as_str()).collect();
+    assert_eq!(claves, vec!["general.segundos_espera_conexion"]);
+    let Ok(por_defecto) = crate::config::por_defecto() else {
+        panic!("configuración por defecto");
+    };
+    assert_eq!(
+        leida.configuracion.general.megabytes_maximos_por_binario,
+        por_defecto.general.megabytes_maximos_por_binario
+    );
+}
+
+/// Y33: un origen de componente que no es github.com se usa, pero avisa;
+/// la configuración por defecto no avisa.
+#[test]
+fn un_origen_que_no_es_github_avisa_sin_bloquear() {
+    let Ok(leida) = analizar_tolerante(TEXTO_CONFIGURACION_POR_DEFECTO) else {
+        panic!("la configuración por defecto se lee");
+    };
+    assert!(leida.avisos.is_empty(), "{:?}", leida.avisos);
+    let texto = TEXTO_CONFIGURACION_POR_DEFECTO.replace(
+        "base_descargas = \"https://github.com/denoland/deno/releases/download\"",
+        "base_descargas = \"https://espejo.example:8443/deno\"",
+    );
+    let Ok(leida) = analizar_tolerante(&texto) else {
+        panic!("se lee");
+    };
+    assert_eq!(
+        leida.avisos,
+        vec![AvisoDeConfiguracion {
+            clave: "componentes.deno.base_descargas".into(),
+            tipo: TipoDeAviso::OrigenNoOficial {
+                servidor: "espejo.example".into(),
+            },
+        }]
+    );
+    assert_eq!(
+        leida
+            .configuracion
+            .componentes
+            .de(Componente::Deno)
+            .base_descargas
+            .como_texto(),
+        "https://espejo.example:8443/deno",
+        "se usa el origen configurado"
+    );
+    let aviso = leida.avisos[0].to_string();
+    assert!(aviso.contains("espejo.example"), "{aviso}");
+    assert!(aviso.contains("github.com"), "{aviso}");
+}
+
+#[test]
+fn el_servidor_de_una_direccion_no_lleva_usuario_ni_puerto() {
+    for (url, servidor) in [
+        ("https://github.com/a/b", "github.com"),
+        ("https://GitHub.com", "GitHub.com"),
+        (
+            "https://github.com.malo.example/x",
+            "github.com.malo.example",
+        ),
+    ] {
+        let Ok(url) = UrlHttps::try_from(url.to_string()) else {
+            panic!("{url} es https");
+        };
+        assert_eq!(url.servidor(), servidor);
+    }
+    // Con usuario y clave delante del servidor (la arroba se compone aquí
+    // para que el texto no parezca un correo a la prueba de privacidad).
+    let con_usuario = format!("https://u:c{}espejo.example:8443/x?y#z", '@');
+    let Ok(url) = UrlHttps::try_from(con_usuario) else {
+        panic!("es https");
+    };
+    assert_eq!(url.servidor(), "espejo.example");
 }

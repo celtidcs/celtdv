@@ -8,23 +8,35 @@
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard};
+use std::time::Duration;
 
-use crate::argumentos::{self, PeticionDescarga, RutasHerramientas, UrlVideo};
-use crate::aviso_de_version::descarga_https::DescargadorHttps;
+use crate::argumentos::{self, NombreDeSalida, PeticionDescarga, RutasHerramientas, UrlVideo};
 use crate::config::{self, Configuracion};
+use crate::descargado::{self, Descargado};
 use crate::errores::{Error, Resultado};
 use crate::formatos::{self, InfoConsulta};
 use crate::historial::{EntradaHistorial, Historial};
-use crate::instalador::{estado, EventoPreparacion, Instalador, ResultadoComprobacion};
+use crate::instalador::descarga::FuenteDePaquetes;
+use crate::instalador::firma::{FirmasOficiales, VerificadorDeFirmas};
+use crate::instalador::{
+    estado, EventoPreparacion, Instalador, ModoDeComprobacion, ProbadorBinarios,
+    ResultadoComprobacion,
+};
 use crate::parciales;
 use crate::plataforma::{Componente, Plataforma};
 use crate::proceso::{
-    self, ControlProceso, LineaSalida, OrdenYtDlp, ProbadorPorProceso, ReceptorLineas,
+    AbridorDeCarpetas, AbridorDelSistema, ControlProceso, EjecutorPorProceso, EjecutorYtDlp,
+    LineaSalida, OrdenYtDlp, ProbadorPorProceso, ReceptorLineas,
 };
-use crate::registro;
+use crate::red::descarga_https::DescargadorHttps;
+use crate::registro::ArchivoDeRegistro;
+use crate::reloj::{Reloj, RelojDelSistema};
 use crate::rutas::{self, CarpetasPortables};
+use crate::sincronizacion::bloquear;
+use crate::tiempo_maximo::con_tiempo_maximo;
+use crate::version_ffmpeg;
 
 /// Archivo, en la carpeta de temporales, donde yt-dlp anota las rutas
 /// finales de la descarga en curso (solo hay una a la vez).
@@ -44,21 +56,70 @@ pub struct VersionInstalada {
     pub ultima_comprobacion: Option<u64>,
 }
 
+/// Lo que el servicio usa del mundo exterior: red, procesos, explorador de
+/// archivos y reloj. [`Dependencias::reales`] da las del programa; las
+/// pruebas ponen dobles.
+pub struct Dependencias {
+    /// Fuente de los paquetes de las herramientas. `None` usa HTTPS con los
+    /// tiempos de espera y el tamaño máximo de la configuración.
+    pub fuente: Option<Box<dyn FuenteDePaquetes + Send + Sync>>,
+    /// Comprueba que un binario ejecuta y pregunta su versión.
+    pub probador: Box<dyn ProbadorBinarios + Send + Sync>,
+    /// Comprueba la firma de las listas de huellas.
+    pub firmas: Box<dyn VerificadorDeFirmas + Send + Sync>,
+    /// Lanza yt-dlp.
+    pub ejecutor: Box<dyn EjecutorYtDlp + Send + Sync>,
+    /// Abre carpetas en el explorador.
+    pub abridor: Box<dyn AbridorDeCarpetas + Send + Sync>,
+    /// Hora actual.
+    pub reloj: Box<dyn Reloj + Send + Sync>,
+}
+
+impl Dependencias {
+    /// Las dependencias reales del programa.
+    #[must_use]
+    pub fn reales() -> Self {
+        Self {
+            fuente: None,
+            probador: Box::new(ProbadorPorProceso),
+            firmas: Box::new(FirmasOficiales),
+            ejecutor: Box::new(EjecutorPorProceso),
+            abridor: Box::new(AbridorDelSistema),
+            reloj: Box::new(RelojDelSistema),
+        }
+    }
+}
+
 /// Contexto portable del programa.
 ///
 /// Invariante: la configuración es válida y todas las carpetas cuelgan de
 /// la carpeta del ejecutable.
-#[derive(Debug)]
 pub struct Contexto {
     configuracion: Configuracion,
     plataforma: Plataforma,
     carpetas: CarpetasPortables,
+    registro: ArchivoDeRegistro,
     /// Lo toma cada descarga mientras usa los binarios; la actualización
     /// solo sustituye binarios si está libre.
-    cerrojo: Mutex<()>,
+    cerrojo: RwLock<()>,
     historial: Mutex<Historial>,
     aviso_historial: Option<Error>,
     avisos_de_configuracion: Vec<config::AvisoDeConfiguracion>,
+    /// Versión completa de ffmpeg ya preguntada al binario, con la huella
+    /// del paquete instalado a que corresponde: solo se vuelve a preguntar
+    /// si cambia el paquete.
+    version_completa_ffmpeg: Mutex<Option<(Option<String>, String)>>,
+    fuente: Box<dyn FuenteDePaquetes + Send + Sync>,
+    dependencias: Dependencias,
+}
+
+impl std::fmt::Debug for Contexto {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Contexto")
+            .field("plataforma", &self.plataforma)
+            .field("carpetas", &self.carpetas)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Contexto {
@@ -86,6 +147,17 @@ impl Contexto {
     /// Ruta sin carpeta, configuración ilegible o inválida, carpeta que no
     /// se puede crear o plataforma no soportada.
     pub fn desde_ejecutable(ruta_ejecutable: &Path) -> Resultado<Self> {
+        Self::desde_ejecutable_con(ruta_ejecutable, Dependencias::reales())
+    }
+
+    /// Como [`Contexto::desde_ejecutable`], con las dependencias dadas.
+    ///
+    /// # Errores
+    /// Los de [`Contexto::desde_ejecutable`].
+    pub fn desde_ejecutable_con(
+        ruta_ejecutable: &Path,
+        mut dependencias: Dependencias,
+    ) -> Resultado<Self> {
         let plataforma = Plataforma::actual()?;
         let ruta_configuracion = rutas::archivo_configuracion(ruta_ejecutable)?;
         let config::ConfiguracionLeida {
@@ -94,23 +166,40 @@ impl Contexto {
         } = config::cargar_o_crear(&ruta_configuracion)?;
         let carpetas =
             CarpetasPortables::desde_ejecutable(ruta_ejecutable, &configuracion.carpetas)?;
-        crate::instalador::crear_carpetas(&carpetas)?;
-        let (historial, aviso_historial) = Historial::cargar(carpetas.datos());
-        if let Some(error) = &aviso_historial {
-            registro::anotar(carpetas.registro(), "historial", error);
-        }
-        for aviso in &avisos_de_configuracion {
-            registro::anotar_aviso(carpetas.registro(), ORIGEN_AVISO_CONFIGURACION, aviso);
-        }
+        carpetas.crear()?;
+        let (historial, aviso_historial) =
+            Historial::cargar(carpetas.datos(), dependencias.reloj.segundos_unix());
+        let registro = ArchivoDeRegistro::nuevo(
+            carpetas.registro(),
+            configuracion.general.bytes_maximos_del_registro(),
+        );
+        anotar_avisos_de_arranque(
+            &registro,
+            aviso_historial.as_ref(),
+            &avisos_de_configuracion,
+        );
+        let fuente = dependencias
+            .fuente
+            .take()
+            .unwrap_or_else(|| descargador(&configuracion));
         Ok(Self {
             configuracion,
             plataforma,
             carpetas,
-            cerrojo: Mutex::new(()),
+            registro,
+            cerrojo: RwLock::new(()),
             historial: Mutex::new(historial),
             aviso_historial,
             avisos_de_configuracion,
+            version_completa_ffmpeg: Mutex::new(None),
+            fuente,
+            dependencias,
         })
+    }
+
+    /// Segundos Unix actuales según el reloj del contexto.
+    pub fn ahora(&self) -> u64 {
+        self.dependencias.reloj.segundos_unix()
     }
 
     /// Carpetas portables.
@@ -154,28 +243,64 @@ impl Contexto {
     /// Indica si falta algún componente por instalar.
     pub fn faltan_componentes(&self) -> bool {
         let fuente = FuenteSinRed;
-        let instalador = self.instalador(&fuente, &ProbadorPorProceso);
+        let instalador = self.instalador(&fuente);
         Componente::TODOS
             .iter()
             .any(|c| !instalador.esta_instalado(*c))
     }
 
-    /// Versiones instaladas y fechas de la última comprobación.
+    /// Versiones instaladas y fechas de la última comprobación. De ffmpeg,
+    /// la versión completa que dice el propio binario (`n8.1.4`).
     pub fn versiones(&self) -> Vec<VersionInstalada> {
+        self.versiones_con(self.dependencias.probador.as_ref())
+    }
+
+    /// Como [`Contexto::versiones`], preguntando a ffmpeg su versión con
+    /// `probador` (inyectable para las pruebas). Si ffmpeg no responde o no
+    /// se entiende su respuesta, queda la versión del paquete (`n8.1`).
+    pub fn versiones_con(&self, probador: &dyn ProbadorBinarios) -> Vec<VersionInstalada> {
         Componente::TODOS
             .iter()
             .map(|c| {
                 let leido = estado::leer(self.carpetas.binarios(), *c);
+                let completa = match (c, &leido.version) {
+                    (Componente::Ffmpeg, Some(_)) => {
+                        self.version_completa_de_ffmpeg(leido.sha256.as_deref(), probador)
+                    }
+                    _ => None,
+                };
                 VersionInstalada {
                     componente: *c,
-                    version: leido.version_visible(),
+                    version: completa.or_else(|| leido.version_visible()),
                     ultima_comprobacion: leido.ultima_comprobacion,
                 }
             })
             .collect()
     }
 
-    /// Instala lo que falte y actualiza lo que toque (o todo si `forzar`).
+    /// Versión completa del ffmpeg instalado con la huella `sha256`, de la
+    /// memoria si ya se preguntó por ese paquete.
+    fn version_completa_de_ffmpeg(
+        &self,
+        sha256: Option<&str>,
+        probador: &dyn ProbadorBinarios,
+    ) -> Option<String> {
+        let mut guardada = bloquear(&self.version_completa_ffmpeg);
+        if let Some((huella, version)) = guardada.as_ref() {
+            if huella.as_deref() == sha256 {
+                return Some(version.clone());
+            }
+        }
+        let binario = self.carpetas.binario(self.plataforma, Componente::Ffmpeg);
+        let salida = probador
+            .probar(&binario, Componente::Ffmpeg.argumentos_version())
+            .ok()?;
+        let version = version_ffmpeg::version_de_ffmpeg(&salida)?;
+        *guardada = Some((sha256.map(String::from), version.clone()));
+        Some(version)
+    }
+
+    /// Instala lo que falte y actualiza lo que toque (o todo si el modo es [`ModoDeComprobacion::Forzada`]).
     ///
     /// # Errores
     /// Solo si un componente que faltaba no se pudo instalar; queda también
@@ -183,39 +308,30 @@ impl Contexto {
     /// devuelven como [`ResultadoComprobacion::Fallida`] y se anotan.
     pub fn comprobar_actualizaciones(
         &self,
-        forzar: bool,
+        modo: ModoDeComprobacion,
         aviso: &mut dyn FnMut(EventoPreparacion),
     ) -> Resultado<Vec<(Componente, ResultadoComprobacion)>> {
-        let fuente = DescargadorHttps::nuevo(&self.configuracion.general);
-        let resultado = self
-            .instalador(&fuente, &ProbadorPorProceso)
-            .comprobar_todos(segundos_unix_ahora(), forzar, aviso);
+        let resultado =
+            self.instalador(self.fuente.as_ref())
+                .comprobar_todos(self.ahora(), modo, aviso);
         match &resultado {
             Ok(resultados) => {
                 for (componente, r) in resultados {
                     if let ResultadoComprobacion::Fallida(error) = r {
-                        registro::anotar(
-                            self.carpetas.registro(),
-                            componente.identificador(),
-                            error,
-                        );
+                        self.registro.anotar(componente.identificador(), error);
                     }
                 }
             }
-            Err(error) => registro::anotar(self.carpetas.registro(), "preparación", error),
+            Err(error) => self.registro.anotar("preparación", error),
         }
         resultado
     }
 
-    fn instalador<'a>(
-        &'a self,
-        fuente: &'a dyn crate::instalador::descarga::FuenteDePaquetes,
-        probador: &'a dyn crate::instalador::ProbadorBinarios,
-    ) -> Instalador<'a> {
+    fn instalador<'a>(&'a self, fuente: &'a dyn FuenteDePaquetes) -> Instalador<'a> {
         Instalador::nuevo(
             fuente,
-            probador,
-            &crate::instalador::firma::FirmasOficiales,
+            self.dependencias.probador.as_ref(),
+            self.dependencias.firmas.as_ref(),
             &self.configuracion,
             self.plataforma,
             &self.carpetas,
@@ -255,17 +371,32 @@ impl Contexto {
     /// # Errores
     /// Los del proceso o del análisis del JSON; también quedan en el
     /// registro.
-    pub fn consultar(&self, url: &UrlVideo) -> Resultado<InfoConsulta> {
-        let resultado = {
+    pub fn consultar(&self, url: &UrlVideo, control: &ControlProceso) -> Resultado<InfoConsulta> {
+        let segundos = self.configuracion.general.segundos_maximos_de_consulta;
+        let orden = self.orden(argumentos::construir_consulta(
+            url,
+            &self.rutas_herramientas(),
+        ));
+        let (resultado, vencido) = {
             let _permiso = self.tomar_cerrojo();
-            proceso::consultar(&self.orden(argumentos::construir_consulta(
-                url,
-                &self.rutas_herramientas(),
-            )))
+            con_tiempo_maximo(
+                Duration::from_secs(segundos.get()),
+                || {
+                    // Si falla, el proceso ya había terminado.
+                    let _ = control.detener();
+                },
+                || self.dependencias.ejecutor.consultar(&orden, control),
+            )
+        };
+        let resultado = match resultado {
+            Err(Error::Cancelada) if vencido => Err(Error::ConsultaSinRespuesta {
+                segundos: segundos.get(),
+            }),
+            otro => otro,
         }
         .and_then(|texto| formatos::analizar(&texto));
         if let Err(error) = &resultado {
-            registro::anotar(self.carpetas.registro(), "consulta", error);
+            self.registro.anotar("consulta", error);
         }
         resultado
     }
@@ -276,63 +407,135 @@ impl Contexto {
     /// detiene con `control`, borra los archivos a medias de esta descarga.
     ///
     /// # Devuelve
-    /// Las rutas finales de los archivos descargados.
+    /// Las rutas finales de los archivos descargados y si yt-dlp los
+    /// encontró ya hechos.
     ///
     /// # Errores
-    /// Los de [`proceso::ejecutar`] ([`Error::Cancelada`] si se detuvo);
+    /// Los de [`crate::proceso::ejecutar`] ([`Error::Cancelada`] si se detuvo);
     /// los que no son cancelación quedan también en el registro.
     pub fn descargar(
         &self,
         peticion: &PeticionDescarga,
         receptor: ReceptorLineas,
         control: &ControlProceso,
-    ) -> Resultado<Vec<PathBuf>> {
-        self.descargar_con_opciones(peticion, &[], receptor, control)
+    ) -> Resultado<Descargado> {
+        self.descargar_con(peticion, &[], receptor, control)
     }
 
     /// Como [`Contexto::descargar`], con opciones de yt-dlp añadidas antes
-    /// de la URL (ver [`argumentos::construir_con_opciones`]). Las usan las
-    /// pruebas de integración; el programa no añade ninguna.
+    /// de la URL. Solo existe para las pruebas de integración
+    /// (característica `pruebas-de-red`); el programa no añade ninguna.
     ///
     /// # Errores
     /// Los de [`Contexto::descargar`].
+    #[cfg(feature = "pruebas-de-red")]
     pub fn descargar_con_opciones(
         &self,
         peticion: &PeticionDescarga,
         opciones_extra: &[OsString],
         receptor: ReceptorLineas,
         control: &ControlProceso,
-    ) -> Resultado<Vec<PathBuf>> {
+    ) -> Resultado<Descargado> {
+        self.descargar_con(peticion, opciones_extra, receptor, control)
+    }
+
+    /// Descarga con el nombre de siempre y, si yt-dlp dice que ya estaba
+    /// pero el archivo salió de otra fuente según el historial, otra vez
+    /// con el identificador del vídeo en el nombre.
+    fn descargar_con(
+        &self,
+        peticion: &PeticionDescarga,
+        opciones_extra: &[OsString],
+        receptor: ReceptorLineas,
+        control: &ControlProceso,
+    ) -> Resultado<Descargado> {
+        let primera = self.ejecutar_descarga(
+            peticion,
+            opciones_extra,
+            Arc::clone(&receptor),
+            control,
+            NombreDeSalida::Titulo,
+        )?;
+        let otra_fuente = descargado::es_de_otra_fuente(
+            &primera.archivos,
+            peticion.url.como_texto(),
+            bloquear(&self.historial).entradas(),
+        );
+        if !primera.ya_existia || !otra_fuente {
+            return Ok(primera);
+        }
+        receptor(LineaSalida::Normal(
+            crate::textos::MISMO_NOMBRE_DE_OTRA_FUENTE.to_string(),
+        ));
+        self.ejecutar_descarga(
+            peticion,
+            opciones_extra,
+            receptor,
+            control,
+            NombreDeSalida::ConIdentificador,
+        )
+    }
+
+    /// Una ejecución de yt-dlp para `peticion`, con el archivo nombrado
+    /// según `nombre`.
+    fn ejecutar_descarga(
+        &self,
+        peticion: &PeticionDescarga,
+        opciones_extra: &[OsString],
+        receptor: ReceptorLineas,
+        control: &ControlProceso,
+        nombre: NombreDeSalida,
+    ) -> Resultado<Descargado> {
         let _permiso = self.tomar_cerrojo();
         let herramientas = self.rutas_herramientas();
         // Un archivo de rutas de una descarga anterior interrumpida no debe
         // mezclarse con esta; si no existe, no hay nada que borrar.
         let _ = fs::remove_file(&herramientas.archivo_rutas_finales);
         let destinos: Arc<Mutex<Vec<PathBuf>>> = Arc::default();
+        let ya_existia = Arc::new(AtomicBool::new(false));
         let receptor_con_destinos = receptor_de_la_descarga(
             receptor,
             herramientas.archivo_rutas_finales.clone(),
             Arc::clone(&destinos),
+            Arc::clone(&ya_existia),
         );
-        let resultado = proceso::ejecutar(
-            &self.orden(argumentos::construir_con_opciones(
+        let resultado = self.dependencias.ejecutor.ejecutar(
+            &self.orden(argumentos::construir_con(
                 peticion,
                 &herramientas,
                 opciones_extra,
+                nombre,
             )),
             receptor_con_destinos,
             control,
         );
         let finales = leer_rutas_finales(&herramientas.archivo_rutas_finales);
         let _ = fs::remove_file(&herramientas.archivo_rutas_finales);
+        let descargado = Descargado {
+            archivos: finales,
+            ya_existia: ya_existia.load(Ordering::SeqCst),
+        };
+        let destinos = bloquear(&destinos).clone();
+        self.cerrar_descarga(resultado, descargado, &destinos, peticion)
+    }
+
+    /// Termina una descarga según cómo acabó yt-dlp: si se canceló, borra
+    /// los parciales de `destinos` dentro de su carpeta; si falló, lo anota.
+    fn cerrar_descarga(
+        &self,
+        resultado: Resultado<()>,
+        descargado: Descargado,
+        destinos: &[PathBuf],
+        peticion: &PeticionDescarga,
+    ) -> Resultado<Descargado> {
         match resultado {
-            Ok(()) => Ok(finales),
+            Ok(()) => Ok(descargado),
             Err(Error::Cancelada) => {
-                parciales::borrar(&bloquear(&destinos));
+                parciales::borrar(destinos, peticion.carpeta_destino.ruta());
                 Err(Error::Cancelada)
             }
             Err(error) => {
-                registro::anotar(self.carpetas.registro(), "descarga", &error);
+                self.registro.anotar("descarga", &error);
                 Err(error)
             }
         }
@@ -369,37 +572,179 @@ impl Contexto {
     /// # Errores
     /// [`Error::LanzarProceso`]; también queda en el registro.
     pub fn abrir_carpeta(&self, carpeta: &Path) -> Resultado<()> {
-        let resultado = proceso::abrir_carpeta(carpeta);
+        let resultado = self.dependencias.abridor.abrir(carpeta);
         self.anotar_si_falla("abrir carpeta", &resultado);
         resultado
     }
 
-    fn tomar_cerrojo(&self) -> MutexGuard<'_, ()> {
-        bloquear(&self.cerrojo)
+    /// Permiso de uso de los binarios: lo toman a la vez las consultas y la
+    /// descarga, y mientras alguno lo tenga el instalador no los sustituye.
+    /// Solo hay una descarga a la vez (la interfaz no lanza otra), así que
+    /// el archivo de rutas finales sigue siendo único.
+    fn tomar_cerrojo(&self) -> RwLockReadGuard<'_, ()> {
+        crate::sincronizacion::leer(&self.cerrojo)
     }
 
     fn anotar_si_falla(&self, origen: &str, resultado: &Resultado<()>) {
         if let Err(error) = resultado {
-            registro::anotar(self.carpetas.registro(), origen, error);
+            self.registro.anotar(origen, error);
         }
     }
 }
 
-/// Toma un mutex aunque esté envenenado: los datos protegidos (cerrojo
-/// vacío, listas e historial) siguen siendo coherentes tras un pánico,
-/// porque cada operación sobre ellos es completa o no se hace.
-fn bloquear<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+/// El descargador HTTPS real, con los tiempos y topes de `configuracion`.
+fn descargador(configuracion: &Configuracion) -> Box<dyn FuenteDePaquetes + Send + Sync> {
+    Box::new(DescargadorHttps::nuevo(&configuracion.general))
+}
+
+/// Anota en el registro los avisos del arranque: el del historial y los
+/// de la configuración.
+fn anotar_avisos_de_arranque(
+    registro: &ArchivoDeRegistro,
+    aviso_historial: Option<&Error>,
+    avisos_de_configuracion: &[config::AvisoDeConfiguracion],
+) {
+    if let Some(error) = aviso_historial {
+        registro.anotar("historial", error);
+    }
+    for aviso in avisos_de_configuracion {
+        registro.anotar_aviso(ORIGEN_AVISO_CONFIGURACION, aviso);
+    }
+}
+
+/// Lo que la interfaz usa del servicio. [`Contexto`] es la implementación
+/// real; las pruebas de la interfaz usan un servicio simulado, sin disco,
+/// red ni procesos.
+pub trait ServicioDeLaInterfaz {
+    /// Ver [`Contexto::versiones`].
+    fn versiones(&self) -> Vec<VersionInstalada>;
+    /// Ver [`Contexto::historial`].
+    fn historial(&self) -> Vec<EntradaHistorial>;
+    /// Ver [`Contexto::aviso_historial`].
+    fn aviso_historial(&self) -> Option<&Error>;
+    /// Ver [`Contexto::avisos_de_configuracion`].
+    fn avisos_de_configuracion(&self) -> &[config::AvisoDeConfiguracion];
+    /// Carpeta del registro de errores.
+    fn registro_de_errores(&self) -> &ArchivoDeRegistro;
+    /// Ver [`Contexto::configuracion`].
+    fn configuracion(&self) -> &Configuracion;
+    /// Ver [`Contexto::faltan_componentes`].
+    fn faltan_componentes(&self) -> bool;
+    /// Ver [`Contexto::carpeta_destino_inicial`].
+    fn carpeta_destino_inicial(&self) -> PathBuf;
+    /// Ver [`Contexto::ahora`].
+    fn ahora(&self) -> u64;
+    /// Ver [`Contexto::comprobar_actualizaciones`].
+    ///
+    /// # Errores
+    /// Los de [`Contexto::comprobar_actualizaciones`].
+    fn comprobar_actualizaciones(
+        &self,
+        modo: ModoDeComprobacion,
+        aviso: &mut dyn FnMut(EventoPreparacion),
+    ) -> Resultado<Vec<(Componente, ResultadoComprobacion)>>;
+    /// Ver [`Contexto::consultar`].
+    ///
+    /// # Errores
+    /// Los de [`Contexto::consultar`].
+    fn consultar(&self, url: &UrlVideo, control: &ControlProceso) -> Resultado<InfoConsulta>;
+    /// Ver [`Contexto::descargar`].
+    ///
+    /// # Errores
+    /// Los de [`Contexto::descargar`].
+    fn descargar(
+        &self,
+        peticion: &PeticionDescarga,
+        receptor: ReceptorLineas,
+        control: &ControlProceso,
+    ) -> Resultado<Descargado>;
+    /// Ver [`Contexto::anotar_historial`].
+    ///
+    /// # Errores
+    /// Los de [`Contexto::anotar_historial`].
+    fn anotar_historial(&self, entrada: EntradaHistorial) -> Resultado<()>;
+    /// Ver [`Contexto::borrar_historial`].
+    ///
+    /// # Errores
+    /// Los de [`Contexto::borrar_historial`].
+    fn borrar_historial(&self) -> Resultado<()>;
+    /// Ver [`Contexto::abrir_carpeta`].
+    ///
+    /// # Errores
+    /// Los de [`Contexto::abrir_carpeta`].
+    fn abrir_carpeta(&self, carpeta: &Path) -> Resultado<()>;
+}
+
+/// El servicio compartido entre la interfaz y sus hilos de trabajo.
+pub type Servicio = Arc<dyn ServicioDeLaInterfaz + Send + Sync>;
+
+impl ServicioDeLaInterfaz for Contexto {
+    fn versiones(&self) -> Vec<VersionInstalada> {
+        Contexto::versiones(self)
+    }
+    fn historial(&self) -> Vec<EntradaHistorial> {
+        Contexto::historial(self)
+    }
+    fn aviso_historial(&self) -> Option<&Error> {
+        Contexto::aviso_historial(self)
+    }
+    fn avisos_de_configuracion(&self) -> &[config::AvisoDeConfiguracion] {
+        Contexto::avisos_de_configuracion(self)
+    }
+    fn registro_de_errores(&self) -> &ArchivoDeRegistro {
+        &self.registro
+    }
+    fn configuracion(&self) -> &Configuracion {
+        Contexto::configuracion(self)
+    }
+    fn faltan_componentes(&self) -> bool {
+        Contexto::faltan_componentes(self)
+    }
+    fn carpeta_destino_inicial(&self) -> PathBuf {
+        Contexto::carpeta_destino_inicial(self)
+    }
+    fn ahora(&self) -> u64 {
+        Contexto::ahora(self)
+    }
+    fn comprobar_actualizaciones(
+        &self,
+        modo: ModoDeComprobacion,
+        aviso: &mut dyn FnMut(EventoPreparacion),
+    ) -> Resultado<Vec<(Componente, ResultadoComprobacion)>> {
+        Contexto::comprobar_actualizaciones(self, modo, aviso)
+    }
+    fn consultar(&self, url: &UrlVideo, control: &ControlProceso) -> Resultado<InfoConsulta> {
+        Contexto::consultar(self, url, control)
+    }
+    fn descargar(
+        &self,
+        peticion: &PeticionDescarga,
+        receptor: ReceptorLineas,
+        control: &ControlProceso,
+    ) -> Resultado<Descargado> {
+        Contexto::descargar(self, peticion, receptor, control)
+    }
+    fn anotar_historial(&self, entrada: EntradaHistorial) -> Resultado<()> {
+        Contexto::anotar_historial(self, entrada)
+    }
+    fn borrar_historial(&self) -> Resultado<()> {
+        Contexto::borrar_historial(self)
+    }
+    fn abrir_carpeta(&self, carpeta: &Path) -> Resultado<()> {
+        Contexto::abrir_carpeta(self, carpeta)
+    }
 }
 
 /// Receptor de las líneas de una descarga: anota en `destinos` los
-/// archivos que yt-dlp va a escribir (para borrarlos si se detiene) y pasa
-/// a `receptor` todas las líneas menos el aviso interno de que escribe en
+/// archivos que yt-dlp va a escribir (para borrarlos si se detiene), marca
+/// `ya_existia` si yt-dlp dice que el archivo ya estaba descargado y pasa a
+/// `receptor` todas las líneas menos el aviso interno de que escribe en
 /// `archivo_rutas_finales`.
 fn receptor_de_la_descarga(
     receptor: ReceptorLineas,
     archivo_rutas_finales: PathBuf,
     destinos: Arc<Mutex<Vec<PathBuf>>>,
+    ya_existia: Arc<AtomicBool>,
 ) -> ReceptorLineas {
     Arc::new(move |linea: LineaSalida| {
         let (LineaSalida::Normal(texto) | LineaSalida::Aviso(texto)) = &linea;
@@ -409,6 +754,9 @@ fn receptor_de_la_descarga(
         if let LineaSalida::Normal(texto) = &linea {
             if let Some(destino) = parciales::destino_en_linea(texto) {
                 bloquear(&destinos).push(destino);
+            }
+            if descargado::anuncia_ya_descargado(texto) {
+                ya_existia.store(true, Ordering::SeqCst);
             }
         }
         receptor(linea);
@@ -429,19 +777,10 @@ fn leer_rutas_finales(archivo: &Path) -> Vec<PathBuf> {
         .unwrap_or_default()
 }
 
-/// Segundos Unix actuales. Un reloj anterior a 1970 cuenta como 0, lo que
-/// solo hace que se compruebe antes de tiempo.
-pub fn segundos_unix_ahora() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
-}
-
 /// Fuente que nunca descarga, para las consultas que no necesitan red.
 struct FuenteSinRed;
 
-impl crate::instalador::descarga::FuenteDePaquetes for FuenteSinRed {
+impl FuenteDePaquetes for FuenteSinRed {
     fn descargar(
         &self,
         url: &config::UrlHttps,

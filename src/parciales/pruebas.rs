@@ -28,7 +28,30 @@ fn borra_solo_los_parciales_de_esa_descarga() {
     ] {
         assert!(fs::write(&archivo, b"x").is_ok());
     }
-    let borrados = borrar(&[destino]);
+    let borrados = borrar(&[destino], temporal.path());
     assert_eq!(borrados.len(), 3);
     assert!(ajeno.exists());
+}
+
+/// Y7: un destino fuera de la carpeta de la descarga no se borra, tampoco
+/// si llega con `..`; uno dentro, sí.
+#[test]
+fn no_se_borra_nada_fuera_de_la_carpeta_de_destino() {
+    let Ok(temporal) = tempfile::tempdir() else {
+        panic!("carpeta temporal");
+    };
+    let carpeta = temporal.path().join("destino");
+    let ajena = temporal.path().join("ajena");
+    assert!(fs::create_dir(&carpeta).is_ok() && fs::create_dir(&ajena).is_ok());
+    let fuera = ajena.join("importante.mkv");
+    let fuera_con_puntos = carpeta.join("..").join("ajena").join("otro.mkv");
+    let dentro = carpeta.join("v.mkv");
+    for archivo in [&fuera, &ajena.join("otro.mkv"), &dentro] {
+        assert!(fs::write(archivo, b"x").is_ok());
+    }
+    let borrados = borrar(&[fuera.clone(), fuera_con_puntos, dentro.clone()], &carpeta);
+    assert_eq!(borrados, vec![dentro.clone()]);
+    assert!(fuera.exists());
+    assert!(ajena.join("otro.mkv").exists());
+    assert!(!dentro.exists());
 }

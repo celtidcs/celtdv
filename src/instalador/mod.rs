@@ -21,20 +21,23 @@
 //!    Si algo falla, se borran los nuevos y se conservan los anteriores.
 //! 6. Se guarda el estado (versión, huella y fecha de comprobación).
 
+mod archivos;
 pub mod decision;
+pub use decision::ModoDeComprobacion;
 pub mod descarga;
+mod descarga_verificada;
 pub mod estado;
 pub mod extraccion;
 pub mod firma;
 pub mod huella;
 pub mod lista_huellas;
+mod progreso;
 pub mod publicaciones;
 pub mod sustitucion;
 
-use std::fs::{self, File};
-use std::io::{self, BufWriter};
+use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, TryLockError};
+use std::sync::{RwLock, RwLockWriteGuard};
 
 use crate::config::{Configuracion, HuellaSha256, UrlHttps};
 use crate::errores::{Error, Resultado};
@@ -44,9 +47,17 @@ use crate::rutas::CarpetasPortables;
 use descarga::FuenteDePaquetes;
 use estado::EstadoComponente;
 use firma::VerificadorDeFirmas;
-use huella::EscritorConHuella;
 use publicaciones::Eleccion;
 use sustitucion::ParNuevo;
+
+use archivos::{borrar_nuevos, borrar_si_existe, marcar_ejecutable, tras_limpiar};
+use descarga_verificada::descargar_pequeno;
+pub use descarga_verificada::descargar_y_verificar;
+#[cfg(test)]
+use descarga_verificada::BYTES_MAXIMOS_DE_LISTA;
+#[cfg(test)]
+use progreso::PASO_BYTES_SIN_TOTAL;
+pub use progreso::{avance_a_notificar, Avance};
 
 /// Sufijo de los binarios recién extraídos que aún no han sustituido a los
 /// que están en uso.
@@ -54,30 +65,6 @@ pub const SUFIJO_NUEVO: &str = ".nuevo";
 
 /// Extensión de un paquete en descarga.
 const EXTENSION_DESCARGA: &str = "descarga";
-
-/// Extensión del tar intermedio al descomprimir un tar.xz.
-const EXTENSION_TAR: &str = "tar";
-
-/// Paso en puntos porcentuales entre dos avisos de progreso (el mismo que
-/// mostraba la v0.2.0).
-const PASO_PORCENTAJE: u64 = 10;
-
-/// Bytes entre dos avisos cuando el servidor no anuncia el tamaño: 10 MB.
-const PASO_BYTES_SIN_TOTAL: u64 = 10_000_000;
-
-/// Bytes máximos de una lista de huellas o de su firma. La mayor de las
-/// tres, la de yt-dlp, ocupa 1,6 KB y su firma 566 bytes (publicación
-/// 2026.12.06); 1 MiB deja margen y no deja que una respuesta anómala llene
-/// la memoria.
-const BYTES_MAXIMOS_DE_LISTA: usize = 1024 * 1024;
-
-/// Porcentaje completo.
-const CIEN_POR_CIEN: u64 = 100;
-
-/// Permisos Unix de los binarios instalados: lectura y ejecución para
-/// todos y escritura solo para el propietario (rwxr-xr-x).
-#[cfg(unix)]
-const MODO_EJECUTABLE: u32 = 0o755;
 
 /// Comprueba que un binario recién descargado ejecuta.
 pub trait ProbadorBinarios {
@@ -126,15 +113,6 @@ impl EventoPreparacion {
     }
 }
 
-/// Avance de una descarga.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Avance {
-    /// Porcentaje completado.
-    Porcentaje(u64),
-    /// Bytes recibidos (el servidor no anunció el total).
-    Bytes(u64),
-}
-
 /// Resultado de comprobar un componente.
 #[derive(Debug)]
 pub enum ResultadoComprobacion {
@@ -155,52 +133,6 @@ pub enum ResultadoComprobacion {
     Fallida(Error),
 }
 
-/// Decide si hay que avisar del progreso y con qué valor.
-///
-/// Lógica pura. Se avisa cada [`PASO_PORCENTAJE`] puntos si se conoce el
-/// total, o cada [`PASO_BYTES_SIN_TOTAL`] bytes si no. El 100 % se avisa
-/// siempre una vez, aunque llegue en un salto menor que el paso (defecto de
-/// la v0.2.0, que podía no mostrarlo).
-pub fn avance_a_notificar(
-    ultimo: Option<Avance>,
-    recibidos: u64,
-    total: Option<u64>,
-) -> Option<Avance> {
-    match total.filter(|t| *t > 0) {
-        Some(t) => {
-            let porcentaje = (recibidos.saturating_mul(CIEN_POR_CIEN) / t).min(CIEN_POR_CIEN);
-            let anterior = match ultimo {
-                Some(Avance::Porcentaje(p)) => p,
-                _ => 0,
-            };
-            let paso_cumplido = porcentaje >= anterior + PASO_PORCENTAJE;
-            let completo_nuevo = porcentaje == CIEN_POR_CIEN && anterior < CIEN_POR_CIEN;
-            (paso_cumplido || completo_nuevo).then_some(Avance::Porcentaje(porcentaje))
-        }
-        None => {
-            let anterior = match ultimo {
-                Some(Avance::Bytes(b)) => b,
-                _ => 0,
-            };
-            (recibidos >= anterior + PASO_BYTES_SIN_TOTAL).then_some(Avance::Bytes(recibidos))
-        }
-    }
-}
-
-/// Crea todas las carpetas portables.
-///
-/// # Errores
-/// [`Error::CrearCarpeta`].
-pub fn crear_carpetas(carpetas: &CarpetasPortables) -> Resultado<()> {
-    for carpeta in carpetas.todas() {
-        fs::create_dir_all(carpeta).map_err(|origen| Error::CrearCarpeta {
-            ruta: carpeta.to_path_buf(),
-            origen,
-        })?;
-    }
-    Ok(())
-}
-
 /// Instalador y actualizador, con sus dependencias inyectadas.
 pub struct Instalador<'a> {
     fuente: &'a dyn FuenteDePaquetes,
@@ -209,7 +141,7 @@ pub struct Instalador<'a> {
     configuracion: &'a Configuracion,
     plataforma: Plataforma,
     carpetas: &'a CarpetasPortables,
-    cerrojo: &'a Mutex<()>,
+    cerrojo: &'a RwLock<()>,
 }
 
 impl<'a> Instalador<'a> {
@@ -223,8 +155,8 @@ impl<'a> Instalador<'a> {
     /// - `configuracion`: orígenes de los componentes.
     /// - `plataforma`: plataforma de destino.
     /// - `carpetas`: carpetas portables.
-    /// - `cerrojo`: lo tiene tomado quien usa los binarios (una descarga de
-    ///   vídeo); mientras esté tomado no se sustituye nada.
+    /// - `cerrojo`: lo toman para leer quienes usan los binarios (consultas y la
+    ///   descarga); mientras alguno lo tenga no se sustituye nada.
     pub fn nuevo(
         fuente: &'a dyn FuenteDePaquetes,
         probador: &'a dyn ProbadorBinarios,
@@ -232,7 +164,7 @@ impl<'a> Instalador<'a> {
         configuracion: &'a Configuracion,
         plataforma: Plataforma,
         carpetas: &'a CarpetasPortables,
-        cerrojo: &'a Mutex<()>,
+        cerrojo: &'a RwLock<()>,
     ) -> Self {
         Self {
             fuente,
@@ -266,7 +198,7 @@ impl<'a> Instalador<'a> {
     ///
     /// # Parámetros
     /// - `ahora`: segundos Unix actuales.
-    /// - `forzar`: ignora el intervalo entre comprobaciones.
+    /// - `modo`: si se respeta el intervalo entre comprobaciones.
     /// - `aviso`: recibe cada hito.
     ///
     /// # Errores
@@ -276,16 +208,13 @@ impl<'a> Instalador<'a> {
     pub fn comprobar_todos(
         &self,
         ahora: u64,
-        forzar: bool,
+        modo: ModoDeComprobacion,
         aviso: &mut dyn FnMut(EventoPreparacion),
     ) -> Resultado<Vec<(Componente, ResultadoComprobacion)>> {
-        crear_carpetas(self.carpetas)?;
+        self.carpetas.crear()?;
         let mut resultados = Vec::new();
         for componente in Componente::TODOS {
-            resultados.push((
-                componente,
-                self.comprobar(componente, ahora, forzar, aviso)?,
-            ));
+            resultados.push((componente, self.comprobar(componente, ahora, modo, aviso)?));
         }
         Ok(resultados)
     }
@@ -298,7 +227,7 @@ impl<'a> Instalador<'a> {
         &self,
         componente: Componente,
         ahora: u64,
-        forzar: bool,
+        modo: ModoDeComprobacion,
         aviso: &mut dyn FnMut(EventoPreparacion),
     ) -> Resultado<ResultadoComprobacion> {
         let estado = estado::leer(self.carpetas.binarios(), componente);
@@ -309,7 +238,7 @@ impl<'a> Instalador<'a> {
             estado.ultima_comprobacion,
             ahora,
             origen.segundos_entre_comprobaciones(),
-            forzar,
+            modo,
         );
         if !toca {
             return Ok(ResultadoComprobacion::NoTocaba);
@@ -332,44 +261,18 @@ impl<'a> Instalador<'a> {
     ) -> Resultado<ResultadoComprobacion> {
         let (eleccion, huella_oficial) = self.buscar_publicacion(componente)?;
         let instalada = estado.version.as_deref().filter(|_| instalado);
-        let instalada_con_huella = instalada.map(|v| (v, estado.sha256.as_deref()));
-        // Un componente con lista firmada no vuelve nunca atrás: ni a una
-        // versión anterior ni a la misma con otro archivo, aunque la firma
-        // sea válida (una lista antigua bien firmada sigue siéndolo).
-        let actualizar = if firma::clave_exigida(componente).is_some() {
-            decision::es_posterior(instalada, &eleccion.etiqueta)
-        } else {
-            decision::hay_que_actualizar(
-                instalada_con_huella,
-                &eleccion.etiqueta,
-                huella_oficial.como_texto(),
-            )
+        let disponible = decision::Disponible {
+            etiqueta: &eleccion.etiqueta,
+            archivo: &eleccion.archivo,
+            huella: huella_oficial.como_texto(),
         };
-        if !actualizar {
-            // Con la misma etiqueta y la misma huella es el mismo archivo
-            // oficial, cuyo nombre se anota si el estado aún no lo tenía.
-            let mismo_archivo = instalada_con_huella
-                == Some((
-                    eleccion.etiqueta.as_str(),
-                    Some(huella_oficial.como_texto()),
-                ));
-            let al_dia = EstadoComponente {
-                ultima_comprobacion: Some(ahora),
-                archivo: if mismo_archivo {
-                    Some(eleccion.archivo.clone())
-                } else {
-                    estado.archivo.clone()
-                },
-                ..estado.clone()
-            };
-            estado::escribir(self.carpetas.binarios(), componente, &al_dia)?;
-            return Ok(ResultadoComprobacion::AlDia);
-        }
-        let nuevo_estado = EstadoComponente {
-            version: Some(eleccion.etiqueta.clone()),
-            sha256: Some(huella_oficial.como_texto().to_string()),
-            ultima_comprobacion: Some(ahora),
-            archivo: Some(eleccion.archivo.clone()),
+        let firmada = firma::clave_exigida(componente).is_some();
+        let nuevo_estado = match decision::accion(estado, instalado, disponible, firmada, ahora) {
+            decision::Accion::AlDia(al_dia) => {
+                estado::escribir(self.carpetas.binarios(), componente, &al_dia)?;
+                return Ok(ResultadoComprobacion::AlDia);
+            }
+            decision::Accion::Instalar(nuevo) => nuevo,
         };
         let version_nueva = nuevo_estado
             .version_visible()
@@ -378,18 +281,8 @@ impl<'a> Instalador<'a> {
             componente,
             version: version_nueva.clone(),
         });
-        let nuevos = self.preparar_nuevos(componente, &eleccion, &huella_oficial, aviso)?;
-        if let Err(error) = self.probar_nuevos(componente, &nuevos, &eleccion.etiqueta) {
-            borrar_nuevos(&nuevos);
-            return Err(error);
-        }
-        let Some(_permiso) = tomar_cerrojo(self.cerrojo) else {
-            borrar_nuevos(&nuevos);
+        if !self.sustituir_por_nuevos(componente, &eleccion, &huella_oficial, aviso)? {
             return Ok(ResultadoComprobacion::Pospuesta);
-        };
-        if let Err(error) = sustitucion::sustituir(&sustitucion::DiscoReal, &nuevos) {
-            borrar_nuevos(&nuevos);
-            return Err(error);
         }
         estado::escribir(self.carpetas.binarios(), componente, &nuevo_estado)?;
         aviso(EventoPreparacion::Instalado(componente));
@@ -467,9 +360,37 @@ impl<'a> Instalador<'a> {
             &mut progreso,
         )?;
         aviso(EventoPreparacion::HuellaVerificada(componente));
-        let resultado = self.colocar_nuevos(&ruta_paquete, componente, aviso);
-        borrar_si_existe(&ruta_paquete)?;
-        resultado
+        let colocados = self.colocar_nuevos(&ruta_paquete, componente, aviso);
+        tras_limpiar(colocados, borrar_si_existe(&ruta_paquete), |pares| {
+            borrar_nuevos(pares);
+        })
+    }
+
+    /// Descarga, coloca y prueba los binarios nuevos y, si nadie usa los
+    /// actuales, los sustituye. Devuelve `false`, sin sustituir nada, si
+    /// una consulta o una descarga los está usando. Si algo falla, borra
+    /// los nuevos.
+    fn sustituir_por_nuevos(
+        &self,
+        componente: Componente,
+        eleccion: &Eleccion,
+        huella_oficial: &HuellaSha256,
+        aviso: &mut dyn FnMut(EventoPreparacion),
+    ) -> Resultado<bool> {
+        let nuevos = self.preparar_nuevos(componente, eleccion, huella_oficial, aviso)?;
+        if let Err(error) = self.probar_nuevos(componente, &nuevos, &eleccion.etiqueta) {
+            borrar_nuevos(&nuevos);
+            return Err(error);
+        }
+        let Some(_permiso) = tomar_cerrojo(self.cerrojo) else {
+            borrar_nuevos(&nuevos);
+            return Ok(false);
+        };
+        if let Err(error) = sustitucion::sustituir(&sustitucion::DiscoReal, &nuevos) {
+            borrar_nuevos(&nuevos);
+            return Err(error);
+        }
+        Ok(true)
     }
 
     /// Coloca los binarios del paquete verificado junto a los actuales, con
@@ -481,9 +402,10 @@ impl<'a> Instalador<'a> {
         componente: Componente,
         aviso: &mut dyn FnMut(EventoPreparacion),
     ) -> Resultado<Vec<ParNuevo>> {
-        let esperados = self.plataforma.binarios(componente);
         let destino = self.carpetas.binarios();
-        let pares: Vec<ParNuevo> = esperados
+        let pares: Vec<ParNuevo> = self
+            .plataforma
+            .binarios(componente)
             .iter()
             .map(|b| ParNuevo {
                 nuevo: extraccion::ruta_destino(destino, b, SUFIJO_NUEVO),
@@ -494,11 +416,11 @@ impl<'a> Instalador<'a> {
             FormatoPaquete::Ejecutable => copiar_ejecutable(ruta_paquete, &pares),
             FormatoPaquete::Zip => {
                 aviso(EventoPreparacion::Extrayendo(componente));
-                extraccion::extraer_de_zip(ruta_paquete, destino, esperados, SUFIJO_NUEVO)
+                self.extraer(extraccion::extraer_de_zip, ruta_paquete, componente)
             }
             FormatoPaquete::TarXz => {
                 aviso(EventoPreparacion::Extrayendo(componente));
-                extraer_de_tar_xz(ruta_paquete, destino, esperados)
+                self.extraer(extraccion::extraer_de_tar_xz, ruta_paquete, componente)
             }
         }
         .and_then(|escritos| escritos.iter().try_for_each(|r| marcar_ejecutable(r)));
@@ -509,8 +431,25 @@ impl<'a> Instalador<'a> {
         Ok(pares)
     }
 
-    /// Comprueba que cada binario nuevo ejecuta.
-    /// Ejecuta cada binario nuevo. Si el componente tiene lista firmada, la
+    /// Extrae con `extraer` (zip o tar.xz) los binarios del componente,
+    /// con el sufijo [`SUFIJO_NUEVO`] y el tope de tamaño de la
+    /// configuración.
+    fn extraer(
+        &self,
+        extraer: extraccion::Extractor,
+        ruta_paquete: &Path,
+        componente: Componente,
+    ) -> Resultado<Vec<PathBuf>> {
+        extraer(
+            ruta_paquete,
+            self.carpetas.binarios(),
+            self.plataforma.binarios(componente),
+            SUFIJO_NUEVO,
+            self.configuracion.general.bytes_maximos_por_binario(),
+        )
+    }
+
+    /// Comprueba que cada binario nuevo ejecuta. Si el componente tiene lista firmada, la
     /// versión que dice el binario tiene que ser la etiqueta de la
     /// publicación pedida: la firma cubre la lista, no la versión.
     fn probar_nuevos(
@@ -552,147 +491,11 @@ fn copiar_ejecutable(ruta_paquete: &Path, pares: &[ParNuevo]) -> Resultado<Vec<P
         .collect()
 }
 
-/// Descomprime el xz a un tar intermedio, extrae y borra el intermedio.
-fn extraer_de_tar_xz(
-    ruta_paquete: &Path,
-    destino: &Path,
-    esperados: &[crate::plataforma::BinarioEsperado],
-) -> Resultado<Vec<PathBuf>> {
-    let ruta_tar = ruta_paquete.with_extension(EXTENSION_TAR);
-    let resultado = extraccion::descomprimir_xz(ruta_paquete, &ruta_tar)
-        .and_then(|()| extraccion::extraer_de_tar(&ruta_tar, destino, esperados, SUFIJO_NUEVO));
-    borrar_si_existe(&ruta_tar)?;
-    resultado
-}
-
-/// Intenta tomar el cerrojo sin esperar. Un cerrojo envenenado (un hilo
-/// que lo tenía terminó con pánico) se considera libre: el dato protegido
-/// es `()` y no puede quedar incoherente.
-fn tomar_cerrojo(cerrojo: &Mutex<()>) -> Option<MutexGuard<'_, ()>> {
-    match cerrojo.try_lock() {
-        Ok(permiso) => Some(permiso),
-        Err(TryLockError::Poisoned(envenenado)) => Some(envenenado.into_inner()),
-        Err(TryLockError::WouldBlock) => None,
-    }
-}
-
-/// Descarga un archivo pequeño (una lista de huellas o su firma) en
-/// memoria, como mucho [`BYTES_MAXIMOS_DE_LISTA`].
-fn descargar_pequeno(fuente: &dyn FuenteDePaquetes, url: &UrlHttps) -> Resultado<Vec<u8>> {
-    let mut destino = EscritorAcotado {
-        bytes: Vec::new(),
-        maximo: BYTES_MAXIMOS_DE_LISTA,
-    };
-    fuente.descargar(url, &mut destino, &mut |_, _| {})?;
-    Ok(destino.bytes)
-}
-
-/// Escritor en memoria que falla al pasar de `maximo` bytes.
-struct EscritorAcotado {
-    bytes: Vec<u8>,
-    maximo: usize,
-}
-
-impl io::Write for EscritorAcotado {
-    fn write(&mut self, datos: &[u8]) -> io::Result<usize> {
-        if self.bytes.len().saturating_add(datos.len()) > self.maximo {
-            return Err(io::Error::other("la lista supera el tamaño máximo"));
-        }
-        self.bytes.extend_from_slice(datos);
-        Ok(datos.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
-/// Descarga `url` en `ruta_destino` y comprueba su huella.
-///
-/// Si la huella no coincide, o la descarga falla a medias, el archivo se
-/// borra antes de devolver el error.
-///
-/// # Errores
-/// Los de la fuente, [`Error::Disco`] y [`Error::HuellaNoCoincide`].
-pub fn descargar_y_verificar(
-    fuente: &dyn FuenteDePaquetes,
-    url: &UrlHttps,
-    huella_esperada: &HuellaSha256,
-    ruta_destino: &Path,
-    progreso: &mut dyn FnMut(u64, Option<u64>),
-) -> Resultado<()> {
-    let resultado =
-        descargar_con_huella(fuente, url, ruta_destino, progreso).and_then(|obtenida| {
-            if huella::coincide(huella_esperada, &obtenida) {
-                Ok(())
-            } else {
-                Err(Error::HuellaNoCoincide {
-                    archivo: ruta_destino.to_path_buf(),
-                    esperada: huella_esperada.como_texto().to_string(),
-                    obtenida,
-                })
-            }
-        });
-    if resultado.is_err() {
-        borrar_si_existe(ruta_destino)?;
-    }
-    resultado
-}
-
-/// Descarga a disco calculando la huella al vuelo.
-fn descargar_con_huella(
-    fuente: &dyn FuenteDePaquetes,
-    url: &UrlHttps,
-    ruta_destino: &Path,
-    progreso: &mut dyn FnMut(u64, Option<u64>),
-) -> Resultado<String> {
-    let error_disco = |origen: io::Error| Error::Disco {
-        ruta: ruta_destino.to_path_buf(),
-        origen,
-    };
-    let archivo = File::create(ruta_destino).map_err(error_disco)?;
-    let mut escritor = EscritorConHuella::nuevo(BufWriter::new(archivo));
-    fuente.descargar(url, &mut escritor, progreso)?;
-    escritor.terminar().map_err(error_disco)
-}
-
-/// Da permisos de ejecución en Unix; en Windows no hace nada.
-#[cfg(unix)]
-fn marcar_ejecutable(ruta: &Path) -> Resultado<()> {
-    use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(ruta, fs::Permissions::from_mode(MODO_EJECUTABLE)).map_err(|origen| {
-        Error::Disco {
-            ruta: ruta.to_path_buf(),
-            origen,
-        }
-    })
-}
-
-/// Da permisos de ejecución en Unix; en Windows no hace nada.
-#[cfg(not(unix))]
-fn marcar_ejecutable(_ruta: &Path) -> Resultado<()> {
-    Ok(())
-}
-
-/// Borra los binarios nuevos que no llegaron a sustituir a los anteriores.
-/// Es limpieza de algo que ya ha fallado: si un borrado falla, se ignora y
-/// el archivo se sobrescribirá en el próximo intento.
-fn borrar_nuevos(pares: &[ParNuevo]) {
-    for par in pares {
-        let _ = borrar_si_existe(&par.nuevo);
-    }
-}
-
-/// Borra un archivo si existe.
-fn borrar_si_existe(ruta: &Path) -> Resultado<()> {
-    match fs::remove_file(ruta) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(origen) => Err(Error::Disco {
-            ruta: ruta.to_path_buf(),
-            origen,
-        }),
-    }
+/// Intenta tomar el cerrojo para sustituir los binarios, sin esperar (ver
+/// [`crate::sincronizacion::intentar_escribir`]): no se puede mientras una
+/// consulta o una descarga los usa.
+fn tomar_cerrojo(cerrojo: &RwLock<()>) -> Option<RwLockWriteGuard<'_, ()>> {
+    crate::sincronizacion::intentar_escribir(cerrojo)
 }
 
 #[cfg(test)]

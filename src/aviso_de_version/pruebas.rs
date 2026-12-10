@@ -157,8 +157,8 @@ fn la_consulta_real_se_presenta_con_el_nombre_del_programa() {
         REPOSITORIO_DE_VERSIONES_POR_DEFECTO,
     ))
     .expect("origen válido");
-    let programa = ProgramaQueConsulta::nuevo(NOMBRE_DEL_PROGRAMA, env!("CARGO_PKG_VERSION"))
-        .expect("programa válido");
+    let programa =
+        ProgramaQueConsulta::nuevo(NOMBRE_DEL_PROGRAMA, crate::VERSION).expect("programa válido");
     assert_eq!(
         super::consulta_real(&origen).cabecera_de_usuario(),
         Some(cabecera_de_usuario_para(Some(&programa)))

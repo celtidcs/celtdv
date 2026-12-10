@@ -1,7 +1,8 @@
 //! Plataformas soportadas y binarios que corresponden a cada una.
 //!
-//! Lógica pura: decide qué binarios forman cada componente, cómo viene
-//! empaquetado y cómo se llama el binario en disco, sin tocar disco ni red.
+//! Lógica pura: qué binarios forman cada componente, cómo viene
+//! empaquetado y cómo se llama el binario en disco, según la tabla de
+//! [`crate::componentes`], sin tocar disco ni red.
 
 use crate::errores::{Error, Resultado};
 
@@ -33,19 +34,13 @@ impl Componente {
     /// versión y termina; se usan para comprobar que un binario nuevo
     /// ejecuta antes de sustituir al anterior.
     pub fn argumentos_version(self) -> &'static [&'static str] {
-        match self {
-            Componente::YtDlp | Componente::Deno => &["--version"],
-            Componente::Ffmpeg => &["-version"],
-        }
+        self.descriptor().argumentos_version
     }
 
-    /// Nombre corto del componente, para la marca de instalación.
+    /// Nombre corto del componente: el que se ve y el de su marca de
+    /// instalación.
     pub fn identificador(self) -> &'static str {
-        match self {
-            Componente::YtDlp => "yt-dlp",
-            Componente::Ffmpeg => "ffmpeg",
-            Componente::Deno => "deno",
-        }
+        self.descriptor().identificador
     }
 }
 
@@ -96,66 +91,20 @@ impl Plataforma {
     }
 
     /// Formato en que se publica el paquete de `componente` para esta
-    /// plataforma, según las páginas oficiales citadas en la configuración.
+    /// plataforma (ver [`crate::componentes`]).
     pub fn formato_paquete(self, componente: Componente) -> FormatoPaquete {
-        match (componente, self) {
-            (Componente::YtDlp, _) => FormatoPaquete::Ejecutable,
-            (Componente::Ffmpeg, Plataforma::Windows) => FormatoPaquete::Zip,
-            (Componente::Ffmpeg, Plataforma::Linux) => FormatoPaquete::TarXz,
-            (Componente::Deno, _) => FormatoPaquete::Zip,
-        }
+        componente.descriptor().en(self).formato
     }
 
     /// Binarios que aporta el paquete de `componente` en esta plataforma.
     pub fn binarios(self, componente: Componente) -> &'static [BinarioEsperado] {
-        match (componente, self) {
-            (Componente::YtDlp, Plataforma::Windows) => &[BinarioEsperado {
-                nombre_en_paquete: "yt-dlp.exe",
-                nombre_instalado: "yt-dlp.exe",
-            }],
-            (Componente::YtDlp, Plataforma::Linux) => &[BinarioEsperado {
-                nombre_en_paquete: "yt-dlp_linux",
-                nombre_instalado: "yt-dlp",
-            }],
-            (Componente::Ffmpeg, Plataforma::Windows) => &[
-                BinarioEsperado {
-                    nombre_en_paquete: "ffmpeg.exe",
-                    nombre_instalado: "ffmpeg.exe",
-                },
-                BinarioEsperado {
-                    nombre_en_paquete: "ffprobe.exe",
-                    nombre_instalado: "ffprobe.exe",
-                },
-            ],
-            (Componente::Ffmpeg, Plataforma::Linux) => &[
-                BinarioEsperado {
-                    nombre_en_paquete: "ffmpeg",
-                    nombre_instalado: "ffmpeg",
-                },
-                BinarioEsperado {
-                    nombre_en_paquete: "ffprobe",
-                    nombre_instalado: "ffprobe",
-                },
-            ],
-            (Componente::Deno, Plataforma::Windows) => &[BinarioEsperado {
-                nombre_en_paquete: "deno.exe",
-                nombre_instalado: "deno.exe",
-            }],
-            (Componente::Deno, Plataforma::Linux) => &[BinarioEsperado {
-                nombre_en_paquete: "deno",
-                nombre_instalado: "deno",
-            }],
-        }
+        componente.descriptor().en(self).binarios
     }
 
     /// Nombre instalado del binario principal de `componente` (el primero
-    /// de [`Plataforma::binarios`]).
+    /// de [`Plataforma::binarios`], que la tabla garantiza al compilar).
     pub fn binario_principal(self, componente: Componente) -> &'static str {
-        // Cada lista de `binarios` tiene al menos un elemento por
-        // construcción; el valor de reserva nunca se usa.
-        self.binarios(componente)
-            .first()
-            .map_or("", |b| b.nombre_instalado)
+        self.binarios(componente)[0].nombre_instalado
     }
 }
 

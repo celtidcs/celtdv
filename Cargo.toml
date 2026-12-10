@@ -22,7 +22,7 @@ members = [".", "xtask"]
 # Única declaración de la versión del programa (Semantic Versioning). celtdv
 # y xtask la heredan (https://doc.rust-lang.org/cargo/reference/workspaces.html#the-package-table).
 [workspace.package]
-version = "0.4.0"
+version = "0.4.1"
 
 [dependencies]
 # Bibliotecas propias, copias íntegras de una etiqueta (no se editan aquí).
@@ -65,6 +65,15 @@ nix = { version = "0.30", default-features = false, features = ["signal", "proce
 [build-dependencies]
 # Incrusta el icono en el ejecutable de Windows (recursos/celtdv.rc).
 embed-resource = "3"
+
+[features]
+# Expone las variantes con opciones extra de yt-dlp que solo usan las pruebas
+# de integración con red; el programa no las compila.
+pruebas-de-red = []
+
+[[test]]
+name = "integracion_red"
+required-features = ["pruebas-de-red"]
 
 [dev-dependencies]
 tempfile = "3"

@@ -12,6 +12,7 @@
 
 mod empaquetar;
 mod enlaces;
+mod error;
 mod escritorio;
 mod licencias;
 mod probar;
@@ -19,8 +20,10 @@ mod probar;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-/// Resultado de una tarea: el error es un texto para la consola.
-pub type Resultado<T> = Result<T, String>;
+pub use error::{EnPaso, ErrorDeTarea};
+
+/// Resultado de una tarea.
+pub type Resultado<T> = Result<T, ErrorDeTarea>;
 
 /// Uso de las tareas.
 const USO: &str = "uso: cargo xtask <icono | empaquetar | probar-paquete <archivo>>";
@@ -32,9 +35,9 @@ fn main() -> ExitCode {
         Some("empaquetar") => empaquetar::ejecutar(&raiz()),
         Some("probar-paquete") => match argumentos.get(1) {
             Some(archivo) => probar::ejecutar(&raiz(), Path::new(archivo)),
-            None => Err(USO.to_string()),
+            None => Err(USO.into()),
         },
-        _ => Err(USO.to_string()),
+        _ => Err(USO.into()),
     };
     match resultado {
         Ok(()) => ExitCode::SUCCESS,
@@ -59,9 +62,8 @@ pub fn carpeta_target(raiz: &Path) -> PathBuf {
 }
 
 fn icono() -> Resultado<()> {
-    let ruta = raiz().join("recursos").join("celtdv.ico");
-    std::fs::write(&ruta, celtdv::icono::ico())
-        .map_err(|e| format!("no se pudo escribir {}: {e}", ruta.display()))?;
+    let ruta = raiz().join(celtdv::icono::RUTA_DEL_ICONO);
+    std::fs::write(&ruta, celtdv::icono::ico()).map_err(|e| ErrorDeTarea::disco(&ruta, &e))?;
     println!("icono regenerado: {}", ruta.display());
     Ok(())
 }

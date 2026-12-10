@@ -1,6 +1,6 @@
 [package]
 name = "inspeccion-egui"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2021"
 rust-version = "1.95"
 description = "Inspecciona cualquier aplicación hecha con egui sin ventana ni tarjeta gráfica: la gobierna por JSON, una petición por línea, como lo haría una persona que la prueba."

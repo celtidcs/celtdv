@@ -221,19 +221,24 @@ fn l2_los_textos_largos_no_salen_de_la_ventana_de_720() {
                 fecha: 0,
                 titulo: frase.clone(),
                 url: ruta.clone(),
-                formato: frase.clone(),
+                formato: crate::historial::FormatoAnotado::DescritoEnVersion1(frase.clone()),
                 carpeta: std::path::PathBuf::from(&ruta),
                 archivos: Vec::new(),
-                resultado: crate::historial::ResultadoDescarga::Fallida(ruta.clone()),
+                resultado: crate::historial::ResultadoDescarga::Fallida {
+                    mensaje: ruta.clone(),
+                },
             })
             .expect("historial");
     }
     let mut app = super::aplicacion_en(&autorizada);
     app.atender(crate::ui::Mensaje::Linea(ruta.clone()));
-    app.atender(crate::ui::Mensaje::ComprobacionTerminada {
-        resumen: vec![frase.clone(), ruta.clone()],
-        fatal: None,
-    });
+    app.atender(crate::ui::Mensaje::ComprobacionTerminada(Ok(vec![(
+        crate::plataforma::Componente::YtDlp,
+        crate::instalador::ResultadoComprobacion::Actualizado {
+            anterior: Some(frase.clone()),
+            nueva: ruta.clone(),
+        },
+    )])));
     let mut sesion = Sesion::nueva(
         egui::Context::default(),
         Adaptador { app },
@@ -280,4 +285,119 @@ fn l2_los_textos_largos_no_salen_de_la_ventana_de_720() {
         .filter_map(|t| t["texto"].as_str())
         .collect();
     assert!(largos >= 3, "se pintan {largos} textos largos: {todos:?}");
+}
+
+/// A3: con la ventana en su tamaño mínimo, lo último de la pantalla (el
+/// historial) se alcanza desplazando y nada sale por la derecha.
+#[test]
+fn en_el_tamano_minimo_todo_se_alcanza_y_nada_sale_por_la_derecha() {
+    let c = carpeta();
+    let autorizada = super::carpeta_de(&argumentos(&c)).expect("carpeta válida");
+    let app = super::aplicacion_en(&autorizada);
+    let minimo = egui::vec2(
+        crate::ui::TAMANO_MINIMO_VENTANA[0],
+        crate::ui::TAMANO_MINIMO_VENTANA[1],
+    );
+    let mut sesion = Sesion::nueva(
+        egui::Context::default(),
+        Adaptador { app },
+        minimo,
+        Some(autorizada),
+    );
+    let respuestas = conversar(
+        &mut sesion,
+        &[
+            json!({"accion":"clic","etiqueta":textos::BOTON_EXPLORAR}),
+            json!({"accion":"clic","etiqueta":textos::TITULO_HISTORIAL}),
+            json!({"accion":"estado"}),
+        ],
+    );
+    assert_eq!(respuestas[0]["ok"], true, "{}", respuestas[0]);
+    assert_eq!(respuestas[1]["ok"], true, "{}", respuestas[1]);
+    let nodos = respuestas[2]["estado"]["accesibilidad"]["nodos"]
+        .as_array()
+        .expect("nodos");
+    let historial = nodos
+        .iter()
+        .find(|n| n["etiqueta"] == textos::TITULO_HISTORIAL)
+        .expect("nodo del historial");
+    assert_eq!(
+        historial["expandido"], true,
+        "el historial se abrió: {historial}"
+    );
+    for nodo in nodos {
+        if let Some(x1) = nodo["rect"]["x1"].as_f64() {
+            assert!(
+                x1 <= f64::from(minimo.x),
+                "control fuera (x1 = {x1}): {nodo}"
+            );
+        }
+    }
+}
+
+/// Z5: en la inspección, la carpeta de destino que se propone queda dentro
+/// de la carpeta autorizada, no en la carpeta Descargas del usuario.
+#[test]
+fn la_carpeta_de_destino_propuesta_queda_dentro_de_la_autorizada() {
+    let c = carpeta();
+    let autorizada = super::carpeta_de(&argumentos(&c)).expect("carpeta válida");
+    let app = super::aplicacion_en(&autorizada);
+    let destino = std::path::Path::new(app.carpeta_destino());
+    // C3: se compara sin el prefijo extendido de Windows, que la carpeta
+    // autorizada trae de `canonicalize` y la propuesta no debe llevar.
+    let raiz = std::path::PathBuf::from(crate::textos::ruta_legible(autorizada.raiz()));
+    let esperada = raiz
+        .join(SUBCARPETA_DE_DATOS)
+        .join(super::SUBCARPETA_DE_DESCARGAS);
+    assert_eq!(destino, esperada);
+    assert!(destino.starts_with(&raiz));
+    assert!(
+        !app.carpeta_destino().starts_with(r"\\?\"),
+        "{}",
+        app.carpeta_destino()
+    );
+}
+
+/// Lo que se pinta tras una consulta que devuelve estas resoluciones.
+fn textos_tras_consultar(resoluciones: Vec<crate::argumentos::Resolucion>) -> Vec<String> {
+    let c = carpeta();
+    let autorizada = super::carpeta_de(&argumentos(&c)).expect("carpeta válida");
+    let mut app = super::aplicacion_en(&autorizada);
+    // La URL escrita y la consultada están vacías: la consulta es la vigente.
+    app.atender(crate::ui::Mensaje::ConsultaTerminada {
+        url: String::new(),
+        resultado: Ok(crate::formatos::InfoConsulta::Video {
+            titulo: "Pieza de sonido".into(),
+            resoluciones,
+        }),
+    });
+    let mut sesion = Sesion::nueva(
+        egui::Context::default(),
+        Adaptador { app },
+        super::TAMANO_DE_LA_PANTALLA,
+        Some(autorizada),
+    );
+    let respuestas = conversar(&mut sesion, &[json!({"accion":"estado"})]);
+    respuestas[0]["estado"]["textos"]
+        .as_array()
+        .expect("textos")
+        .iter()
+        .filter_map(|t| t["texto"].as_str().map(str::to_string))
+        .collect()
+}
+
+/// A10: un sitio que no dice las resoluciones lo avisa en español.
+#[test]
+fn si_el_sitio_no_da_resoluciones_se_avisa_en_espanol() {
+    let sin = textos_tras_consultar(Vec::new());
+    assert!(sin.iter().any(|t| t == textos::SIN_RESOLUCIONES), "{sin:?}");
+    let con = textos_tras_consultar(vec![crate::argumentos::Resolucion {
+        alto: 720,
+        fps: Some(30),
+    }]);
+    assert!(
+        !con.iter().any(|t| t == textos::SIN_RESOLUCIONES),
+        "{con:?}"
+    );
+    assert!(con.iter().any(|t| t == textos::CALIDAD_MEJOR), "{con:?}");
 }

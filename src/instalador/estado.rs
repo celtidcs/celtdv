@@ -34,7 +34,8 @@ pub struct EstadoComponente {
 }
 
 /// Etiqueta que FFmpeg-Builds pone a todas sus publicaciones diarias
-/// (https://github.com/BtbN/FFmpeg-Builds/releases/tag/latest): no dice la
+/// (https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/tag/latest,
+/// la misma dirección que usa la configuración por defecto): no dice la
 /// versión, que va en el nombre del archivo, tras el nombre del programa y
 /// antes de la etiqueta (`ffmpeg-n8.1-latest-linux64-gpl-8.1.tar.xz`).
 pub const ETIQUETA_SIN_VERSION: &str = "latest";
@@ -92,9 +93,10 @@ pub fn escribir(
         "{}.{EXTENSION_ESTADO_TEMPORAL}",
         componente.identificador()
     ));
-    // Serializar estas tres opciones simples no puede fallar; si fallara, se
-    // escribe un estado vacío, que obliga a reinstalar.
-    let texto = toml::to_string(estado).unwrap_or_default();
+    let texto = toml::to_string(estado).map_err(|e| Error::Disco {
+        ruta: destino.clone(),
+        origen: std::io::Error::other(e),
+    })?;
     fs::write(&temporal, texto).map_err(|origen| Error::Disco {
         ruta: temporal.clone(),
         origen,

@@ -7,11 +7,42 @@
 //! La resolución es pura: recibe la ruta del ejecutable inyectada, de modo
 //! que se puede probar sin depender de dónde se ejecuten las pruebas.
 
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::config::{NombresCarpetas, NOMBRE_ARCHIVO_CONFIGURACION};
 use crate::errores::{Error, Resultado};
 use crate::plataforma::{Componente, Plataforma};
+
+/// Prefijo con que Windows marca las rutas extendidas, que devuelve
+/// `canonicalize` y que el usuario no escribe nunca
+/// (https://learn.microsoft.com/windows/win32/fileio/naming-a-file#win32-file-namespaces).
+const PREFIJO_DE_RUTA_EXTENDIDA: &str = r"\\?\";
+
+/// Prefijo extendido de una ruta de red (`\\?\UNC\servidor\...`).
+const PREFIJO_DE_RUTA_EXTENDIDA_DE_RED: &str = r"\\?\UNC\";
+
+/// Comienzo de una ruta de red normal.
+const PREFIJO_DE_RUTA_DE_RED: &str = r"\\";
+
+/// La ruta como la escribiría el usuario: sin el prefijo extendido de
+/// Windows. Delante de la letra de unidad, `\\?\` se quita, y
+/// `\\?\UNC\servidor\...` pasa a `\\servidor\...`. Lo que se muestra y lo
+/// que se guarda en el historial pasa por aquí. Lógica pura: trabaja con
+/// el texto, igual en todas las plataformas; una ruta que no es texto
+/// válido queda igual.
+#[must_use]
+pub fn sin_prefijo_extendido(ruta: &Path) -> PathBuf {
+    let Some(texto) = ruta.to_str() else {
+        return ruta.to_path_buf();
+    };
+    if let Some(resto) = texto.strip_prefix(PREFIJO_DE_RUTA_EXTENDIDA_DE_RED) {
+        return PathBuf::from(format!("{PREFIJO_DE_RUTA_DE_RED}{resto}"));
+    }
+    texto
+        .strip_prefix(PREFIJO_DE_RUTA_EXTENDIDA)
+        .map_or_else(|| ruta.to_path_buf(), PathBuf::from)
+}
 
 /// Devuelve la carpeta que contiene el ejecutable.
 ///
@@ -120,6 +151,20 @@ impl CarpetasPortables {
     /// Caché del controlador gráfico.
     pub fn cache_graficos(&self) -> &Path {
         &self.cache_graficos
+    }
+
+    /// Crea todas las carpetas portables.
+    ///
+    /// # Errores
+    /// [`Error::CrearCarpeta`].
+    pub fn crear(&self) -> Resultado<()> {
+        for carpeta in self.todas() {
+            fs::create_dir_all(carpeta).map_err(|origen| Error::CrearCarpeta {
+                ruta: carpeta.to_path_buf(),
+                origen,
+            })?;
+        }
+        Ok(())
     }
 
     /// Todas las carpetas que el programa debe crear, de la más externa a la

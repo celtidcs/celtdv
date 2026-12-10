@@ -5,16 +5,66 @@
 //! con un [`FinDescarga`].
 //!
 //! ```text
-//! Inactivo, Completado, Cancelada o Fallido ──iniciar──▶ Descargando
+//! Inactivo o terminada ──iniciar──▶ Descargando
 //! Descargando ──avanzar──▶ Descargando (otro vídeo de la lista)
 //! Descargando ──pedir_detener o detener──▶ Deteniendo
-//! Descargando o Deteniendo ──terminar──▶ Completado, Cancelada o Fallido
+//! Descargando o Deteniendo ──terminar──▶ Completado, YaDescargado,
+//!                                         Cancelada o Fallido
 //! sin descarga en curso ──rechazar──▶ Fallido (no se pudo empezar)
 //! ```
 //!
 //! Invariante: en `Descargando` y `Deteniendo`, `1 <= actual <= total`.
 
+use std::sync::Arc;
+
 use crate::errores::{Error, Resultado};
+
+/// Por qué falló una descarga. Conserva el error tipado; el texto lo
+/// compone la interfaz con [`crate::textos`].
+#[derive(Debug, Clone)]
+pub enum MotivoDelFallo {
+    /// No pudo empezar, o falló su único vídeo.
+    Error(Arc<Error>),
+    /// Fallaron `fallidos` de los `total` vídeos de una lista; `ultimo` es
+    /// el último error.
+    Lista {
+        fallidos: usize,
+        total: usize,
+        ultimo: Arc<Error>,
+    },
+}
+
+impl From<Error> for MotivoDelFallo {
+    fn from(error: Error) -> Self {
+        Self::Error(Arc::new(error))
+    }
+}
+
+/// Dos motivos son iguales si son del mismo tipo, con los mismos números y
+/// el mismo texto de error ([`Error`] no es comparable porque
+/// [`std::io::Error`] no lo es).
+impl PartialEq for MotivoDelFallo {
+    fn eq(&self, otro: &Self) -> bool {
+        match (self, otro) {
+            (Self::Error(a), Self::Error(b)) => a.to_string() == b.to_string(),
+            (
+                Self::Lista {
+                    fallidos: f1,
+                    total: t1,
+                    ultimo: u1,
+                },
+                Self::Lista {
+                    fallidos: f2,
+                    total: t2,
+                    ultimo: u2,
+                },
+            ) => f1 == f2 && t1 == t2 && u1.to_string() == u2.to_string(),
+            _ => false,
+        }
+    }
+}
+
+impl Eq for MotivoDelFallo {}
 
 /// Estado visible de la descarga.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,10 +77,12 @@ pub enum EstadoDescarga {
     Deteniendo { actual: usize, total: usize },
     /// Terminó bien.
     Completado,
+    /// Todo lo pedido ya estaba descargado: no se descargó nada.
+    YaDescargado,
     /// La detuvo el usuario.
     Cancelada,
-    /// Falló, con su texto.
-    Fallido(String),
+    /// Falló, con su motivo.
+    Fallido(MotivoDelFallo),
 }
 
 /// Cómo terminó el trabajo de descarga.
@@ -38,10 +90,12 @@ pub enum EstadoDescarga {
 pub enum FinDescarga {
     /// Todos los vídeos se descargaron.
     Completada,
+    /// Todos los vídeos ya estaban descargados: no se descargó ninguno.
+    YaDescargada,
     /// El usuario la detuvo.
     Cancelada,
-    /// Falló, con su texto.
-    Fallida(String),
+    /// Falló, con su motivo.
+    Fallida(MotivoDelFallo),
 }
 
 /// Lo que se puede detener: el proceso de la descarga en curso.
@@ -164,36 +218,69 @@ impl Descarga {
         }
         self.estado = match fin {
             FinDescarga::Completada => EstadoDescarga::Completado,
+            FinDescarga::YaDescargada => EstadoDescarga::YaDescargado,
             FinDescarga::Cancelada => EstadoDescarga::Cancelada,
-            FinDescarga::Fallida(texto) => EstadoDescarga::Fallido(texto),
+            FinDescarga::Fallida(motivo) => EstadoDescarga::Fallido(motivo),
         };
+        true
+    }
+
+    /// Olvida cómo terminó la descarga anterior (vuelve a `Inactivo`), para
+    /// que su mensaje no siga junto a Descargar cuando se empieza otra cosa.
+    /// Devuelve si había un final que olvidar; con una descarga en curso, o
+    /// sin ninguna anterior, devuelve `false` y no cambia nada.
+    pub fn olvidar_el_final(&mut self) -> bool {
+        if self.en_curso() || self.estado == EstadoDescarga::Inactivo {
+            return false;
+        }
+        self.estado = EstadoDescarga::Inactivo;
         true
     }
 
     /// La descarga no pudo empezar (por ejemplo, una carpeta no válida).
     /// Devuelve `false` y no cambia nada si hay una en curso.
-    pub fn rechazar(&mut self, texto: String) -> bool {
+    pub fn rechazar(&mut self, error: Error) -> bool {
         if self.en_curso() {
             return false;
         }
-        self.estado = EstadoDescarga::Fallido(texto);
+        self.estado = EstadoDescarga::Fallido(error.into());
         true
     }
 }
 
-/// Final de una lista de `total` vídeos de los que fallaron `fallidos`,
-/// con el texto del último fallo. `texto_lista` compone el resumen cuando
-/// falla alguno de varios.
-pub fn fin_de_lista(
-    total: usize,
-    fallidos: usize,
-    ultimo_error: Option<String>,
-    texto_lista: impl Fn(usize, usize) -> String,
-) -> FinDescarga {
+/// Cuántos vídeos de una lista terminaron de cada forma, sin contar los
+/// cancelados (una cancelación corta la lista antes de resumirla).
+#[derive(Debug, Clone, Default)]
+pub struct RecuentoDeLista {
+    /// Vídeos de la lista.
+    pub total: usize,
+    /// Vídeos que ya estaban descargados.
+    pub ya_descargados: usize,
+    /// Vídeos que fallaron.
+    pub fallidos: usize,
+    /// Último fallo.
+    pub ultimo_error: Option<Arc<Error>>,
+}
+
+/// Final de una lista según su recuento. Sin fallos, es «ya descargada»
+/// solo si todos los vídeos, y al menos uno, ya lo estaban; si se descargó
+/// alguno, es «completada». Si falla alguno de varios, el motivo lo cuenta.
+pub fn fin_de_lista(recuento: RecuentoDeLista) -> FinDescarga {
+    let RecuentoDeLista {
+        total,
+        ya_descargados,
+        fallidos,
+        ultimo_error,
+    } = recuento;
     match (fallidos, ultimo_error) {
+        (0, _) | (_, None) if total > 0 && ya_descargados == total => FinDescarga::YaDescargada,
         (0, _) | (_, None) => FinDescarga::Completada,
-        (1, Some(e)) if total == 1 => FinDescarga::Fallida(e),
-        (n, Some(_)) => FinDescarga::Fallida(texto_lista(n, total)),
+        (1, Some(e)) if total == 1 => FinDescarga::Fallida(MotivoDelFallo::Error(e)),
+        (fallidos, Some(ultimo)) => FinDescarga::Fallida(MotivoDelFallo::Lista {
+            fallidos,
+            total,
+            ultimo,
+        }),
     }
 }
 

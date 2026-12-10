@@ -4,21 +4,24 @@
 //! El programa de Windows no tiene consola, así que el error se anota en
 //! el registro de errores y se muestra en un diálogo del sistema.
 
-use std::path::Path;
-
-use crate::{registro, textos};
+use crate::registro::ArchivoDeRegistro;
+use crate::textos;
 
 /// Origen de la línea del registro.
 const ORIGEN_VENTANA: &str = "ventana";
 
-/// Anota el fallo en el registro, si se conoce su carpeta, y lo muestra con
+/// Anota el fallo en el registro, si se conoce, y lo muestra con
 /// `mostrar(título, texto)`.
-pub fn avisar(detalle: &str, carpeta_registro: Option<&Path>, mostrar: &mut dyn FnMut(&str, &str)) {
+pub fn avisar(
+    detalle: &str,
+    registro: Option<&ArchivoDeRegistro>,
+    mostrar: &mut dyn FnMut(&str, &str),
+) {
     let texto = textos::fallo_de_la_ventana(detalle);
-    if let Some(carpeta) = carpeta_registro {
-        registro::anotar_aviso(carpeta, ORIGEN_VENTANA, &texto);
+    if let Some(registro) = registro {
+        registro.anotar_aviso(ORIGEN_VENTANA, &texto);
     }
-    mostrar(textos::TITULO_FALLO_DE_VENTANA, &texto);
+    mostrar(&textos::titulo_fallo_de_ventana(), &texto);
 }
 
 /// Diálogo de error del sistema (MessageBox en Windows; en Linux, el de

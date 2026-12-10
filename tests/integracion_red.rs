@@ -1,7 +1,7 @@
 //! Pruebas de integración con red. Se ejecutan a mano:
 //!
 //! ```text
-//! cargo test --test integracion_red -- --ignored --nocapture
+//! cargo test --test integracion_red --features pruebas-de-red -- --ignored --nocapture
 //! ```
 //!
 //! Instala yt-dlp, ffmpeg y deno en una carpeta temporal portable (con
@@ -33,9 +33,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 
-use celtdv::argumentos::{Calidad, Formato, PeticionDescarga, UrlVideo};
+use celtdv::argumentos::{Calidad, Formato, PeticionDescarga, Resolucion, UrlVideo};
 use celtdv::carpeta_destino::CarpetaDestino;
 use celtdv::formatos::InfoConsulta;
+use celtdv::historial::{EntradaHistorial, FormatoAnotado, ResultadoDescarga};
 use celtdv::instalador::ResultadoComprobacion;
 use celtdv::plataforma::Componente;
 use celtdv::proceso::{ControlProceso, LineaSalida, ReceptorLineas};
@@ -133,6 +134,14 @@ fn contenido(carpeta: &Path) -> Vec<PathBuf> {
 
 /// Comprueba que en `carpeta` solo queda un vídeo, sin restos, y que es la
 /// ruta final anotada. Devuelve ese vídeo.
+/// Nombre del archivo, como texto.
+fn nombre(archivo: &Path) -> String {
+    archivo
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
 fn unico_video_sin_restos(carpeta: &Path, finales: &[PathBuf]) -> PathBuf {
     let todo = contenido(carpeta);
     assert_eq!(todo.len(), 1, "debe quedar solo el vídeo final: {todo:?}");
@@ -216,6 +225,53 @@ fn ffprobe(contexto: &Contexto) -> PathBuf {
     })
 }
 
+/// El nombre del vídeo exacto lleva su resolución y, si se pide otra vez,
+/// yt-dlp dice que ya estaba descargado y da la ruta real del archivo.
+fn comprobar_nombre_y_repeticion(
+    contexto: &Contexto,
+    video: &PeticionDescarga,
+    elegida: Resolucion,
+    descargado: &Path,
+    control: &ControlProceso,
+) {
+    let resolucion_en_el_nombre = match elegida.fps {
+        Some(fps) => format!(" [{}p{fps}].", elegida.alto),
+        None => format!(" [{}p].", elegida.alto),
+    };
+    assert!(
+        nombre(descargado).contains(&resolucion_en_el_nombre),
+        "el nombre lleva {resolucion_en_el_nombre}: {descargado:?}"
+    );
+    // La interfaz anota cada descarga en el historial, y con él se sabe que
+    // el archivo que ya está salió de esta misma dirección.
+    anotar_como_la_interfaz(contexto, video, descargado);
+    println!("Pidiendo otra vez la misma resolución en la misma carpeta");
+    let repetida = contexto
+        .descargar(video, imprimir(), control)
+        .expect("descarga repetida");
+    assert!(repetida.ya_existia, "yt-dlp dice que ya estaba descargado");
+    assert_eq!(
+        repetida.archivos,
+        vec![descargado.to_path_buf()],
+        "con su ruta real"
+    );
+}
+
+/// Anota la descarga en el historial como lo hace la interfaz al terminar.
+fn anotar_como_la_interfaz(contexto: &Contexto, video: &PeticionDescarga, descargado: &Path) {
+    contexto
+        .anotar_historial(EntradaHistorial {
+            fecha: 0,
+            titulo: nombre(descargado),
+            url: video.url.como_texto().to_string(),
+            formato: FormatoAnotado::Pedido(video.formato),
+            carpeta: video.carpeta_destino.ruta().to_path_buf(),
+            archivos: vec![descargado.to_path_buf()],
+            resultado: ResultadoDescarga::Completada,
+        })
+        .expect("anotar en el historial");
+}
+
 #[test]
 #[ignore = "necesita red: instala dependencias y descarga un vídeo"]
 fn instala_portable_y_descarga_audio_y_la_resolucion_elegida() {
@@ -227,9 +283,10 @@ fn instala_portable_y_descarga_audio_y_la_resolucion_elegida() {
 
     println!("Instalando componentes en {}", temporal.path().display());
     let resultados = contexto
-        .comprobar_actualizaciones(false, &mut |e| {
-            println!("  {}", celtdv::textos::describir_evento(&e))
-        })
+        .comprobar_actualizaciones(
+            celtdv::instalador::ModoDeComprobacion::Automatica,
+            &mut |e| println!("  {}", celtdv::textos::describir_evento(&e)),
+        )
         .expect("instalación con huellas oficiales verificadas");
     for (componente, resultado) in &resultados {
         println!(
@@ -245,7 +302,10 @@ fn instala_portable_y_descarga_audio_y_la_resolucion_elegida() {
     }
     // Una segunda comprobación dentro del intervalo no consulta nada.
     let segunda = contexto
-        .comprobar_actualizaciones(false, &mut |_| {})
+        .comprobar_actualizaciones(
+            celtdv::instalador::ModoDeComprobacion::Automatica,
+            &mut |_| {},
+        )
         .expect("segunda comprobación");
     assert!(segunda
         .iter()
@@ -269,10 +329,13 @@ fn instala_portable_y_descarga_audio_y_la_resolucion_elegida() {
         .expect("descarga de audio");
     let mp3 = archivos_con_extension(&carpeta_audio, &["mp3"]);
     assert_eq!(mp3.len(), 1, "debe quedar un mp3");
-    assert_eq!(finales, mp3, "la ruta final anotada es la del mp3");
+    assert_eq!(finales.archivos, mp3, "la ruta final anotada es la del mp3");
+    assert!(!finales.ya_existia, "el mp3 se acaba de descargar");
 
     println!("Consultando las resoluciones reales");
-    let InfoConsulta::Video { resoluciones, .. } = contexto.consultar(&url).expect("consulta")
+    let InfoConsulta::Video { resoluciones, .. } = contexto
+        .consultar(&url, &celtdv::proceso::ControlProceso::nuevo())
+        .expect("consulta")
     else {
         panic!("debería ser un vídeo");
     };
@@ -296,10 +359,12 @@ fn instala_portable_y_descarga_audio_y_la_resolucion_elegida() {
     let finales = contexto
         .descargar(&video, imprimir(), &control)
         .expect("descarga de vídeo");
-    let descargado = unico_video_sin_restos(&carpeta_video, &finales);
+    assert!(!finales.ya_existia, "el vídeo se acaba de descargar");
+    let descargado = unico_video_sin_restos(&carpeta_video, &finales.archivos);
     let altura = altura_con_ffprobe(&ffprobe(&contexto), &descargado);
     println!("Altura del vídeo descargado: {altura} ({descargado:?})");
     assert_eq!(altura, ALTURA_PEDIDA, "la altura es la pedida");
+    comprobar_nombre_y_repeticion(&contexto, &video, elegida, &descargado, &control);
 
     println!("Descargando «Mejor disponible» completa");
     let carpeta_mejor = destino.join("mejor");
@@ -312,7 +377,7 @@ fn instala_portable_y_descarga_audio_y_la_resolucion_elegida() {
     let finales = contexto
         .descargar(&mejor, imprimir(), &control)
         .expect("descarga de la mejor calidad");
-    let descargado = unico_video_sin_restos(&carpeta_mejor, &finales);
+    let descargado = unico_video_sin_restos(&carpeta_mejor, &finales.archivos);
     let altura = altura_con_ffprobe(&ffprobe(&contexto), &descargado);
     let mayor = resoluciones.iter().map(|r| r.alto).max().unwrap_or(0);
     println!(
@@ -320,6 +385,10 @@ fn instala_portable_y_descarga_audio_y_la_resolucion_elegida() {
         codecs_con_ffprobe(&ffprobe(&contexto), &descargado)
     );
     assert_eq!(altura, mayor, "«Mejor» descarga la mayor resolución");
+    assert!(
+        nombre(&descargado).contains(&format!(" [{mayor}p")),
+        "el nombre lleva la resolución que se descargó: {descargado:?}"
+    );
     println!("FIN prueba de integración: correcta");
 }
 
@@ -330,7 +399,10 @@ fn detener_cancela_y_borra_los_parciales() {
     let contexto =
         Arc::new(Contexto::desde_ejecutable(&temporal.path().join("celtdv")).expect("contexto"));
     contexto
-        .comprobar_actualizaciones(false, &mut |_| {})
+        .comprobar_actualizaciones(
+            celtdv::instalador::ModoDeComprobacion::Automatica,
+            &mut |_| {},
+        )
         .expect("instalación");
     let destino = temporal.path().join("salida");
     fs::create_dir_all(&destino).expect("carpeta de salida");

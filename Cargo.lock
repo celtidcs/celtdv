@@ -641,7 +641,7 @@ dependencies = [
 
 [[package]]
 name = "celtdv"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "aviso-version-github",
  "base64",
@@ -1848,7 +1848,7 @@ dependencies = [
 
 [[package]]
 name = "inspeccion-egui"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "egui",
  "serde_json",
@@ -4810,13 +4810,12 @@ checksum = "e450f9b2ed1dff33c94c12589a87338689467b9c4f5d8a5710bd09a847d2c8a7"
 
 [[package]]
 name = "xtask"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "celtdv",
  "flate2",
  "serde",
  "serde_json",
- "sha2 0.10.9",
  "tar",
  "tempfile",
  "toml 0.8.23",

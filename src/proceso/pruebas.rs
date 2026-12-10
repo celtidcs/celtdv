@@ -102,10 +102,7 @@ fn el_receptor_guarda_la_ultima_linea_de_error_y_las_pasa_todas() {
     let recibidas: Arc<Mutex<Vec<LineaSalida>>> = Arc::default();
     let copia = Arc::clone(&recibidas);
     let receptor: ReceptorLineas = Arc::new(move |linea| {
-        copia
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(linea);
+        bloquear(&copia).push(linea);
     });
     let ultimo: Arc<Mutex<Option<String>>> = Arc::default();
     let envuelto = con_ultimo_error(receptor, Arc::clone(&ultimo));
@@ -114,14 +111,8 @@ fn el_receptor_guarda_la_ultima_linea_de_error_y_las_pasa_todas() {
         "ERROR: en la salida normal no cuenta".into(),
     ));
     envuelto(LineaSalida::Aviso("WARNING: aviso".into()));
-    assert_eq!(bloquear_opcion(&ultimo).as_deref(), Some("ERROR: uno"));
-    assert_eq!(
-        recibidas
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .len(),
-        3
-    );
+    assert_eq!(bloquear(&ultimo).as_deref(), Some("ERROR: uno"));
+    assert_eq!(bloquear(&recibidas).len(), 3);
 }
 
 fn exploradores_de_prueba() -> Vec<Explorador> {
@@ -237,7 +228,61 @@ fn el_fallo_de_una_descarga_lleva_la_ultima_linea_de_error() {
 #[test]
 fn el_fallo_de_una_consulta_lleva_la_ultima_linea_de_error() {
     assert_eq!(
-        causa(consultar(&orden_que_falla())).as_deref(),
+        causa(consultar(&orden_que_falla(), &ControlProceso::nuevo())).as_deref(),
         Some("ERROR: sin conexion")
     );
+}
+
+/// Y9: la consulta se puede detener como la descarga.
+#[test]
+fn detener_una_consulta_la_corta() {
+    let control = ControlProceso::nuevo();
+    let desde_otro_hilo = Arc::clone(&control);
+    let inicio = Instant::now();
+    let detenedor = thread::spawn(move || {
+        thread::sleep(ESPERA_ANTES_DE_DETENER);
+        desde_otro_hilo.detener()
+    });
+    let resultado = consultar(&orden_larga(), &control);
+    assert!(matches!(detenedor.join(), Ok(Ok(()))));
+    assert!(matches!(resultado, Err(Error::Cancelada)), "{resultado:?}");
+    assert!(inicio.elapsed() < LIMITE_DETENCION);
+}
+
+/// La consulta devuelve la salida estándar entera, sin la de errores.
+#[cfg(unix)]
+#[test]
+fn la_consulta_devuelve_solo_la_salida_estandar() {
+    let orden = OrdenYtDlp {
+        programa: PathBuf::from("/bin/sh"),
+        argumentos: vec![
+            "-c".into(),
+            "echo '{\"a\":'; echo 'aviso' >&2; echo '1}'".into(),
+        ],
+        cache_deno: std::env::temp_dir(),
+    };
+    let resultado = consultar(&orden, &ControlProceso::nuevo());
+    assert_eq!(resultado.ok().as_deref(), Some("{\"a\":\n1}"));
+}
+
+/// Y24: si la orden de detención del sistema falla, se dice. Un PID que no
+/// es múltiplo de 4 no existe nunca en Windows.
+#[cfg(windows)]
+#[test]
+fn si_taskkill_falla_detener_devuelve_el_error() {
+    assert!(matches!(
+        matar_arbol(u32::MAX - 1),
+        Err(Error::ProcesoFallido { .. })
+    ));
+}
+
+/// Tras terminar, el control ya no guarda el PID: un detener posterior no
+/// manda nada a un proceso que ya no es el suyo.
+#[test]
+fn al_terminar_el_control_olvida_el_pid() {
+    let control = ControlProceso::nuevo();
+    let orden = orden_que_falla();
+    let _ = ejecutar(&orden, sin_lineas(), &control);
+    assert!(control.bloquear().pid.is_none());
+    assert!(control.detener().is_ok());
 }

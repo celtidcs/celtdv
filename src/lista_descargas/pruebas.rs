@@ -8,6 +8,8 @@ use super::*;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Guion {
     Bien,
+    /// yt-dlp encuentra el archivo ya hecho y no descarga nada.
+    YaEstaba,
     /// El usuario pulsa Detener durante esta descarga.
     Detenida,
     Falla,
@@ -22,6 +24,16 @@ struct PuertoSimulado {
     empezados: Vec<(usize, usize)>,
     descargados: Vec<usize>,
     anotados: Vec<(usize, ResultadoDescarga)>,
+    /// Archivos que se anotaron con cada vídeo.
+    archivos_anotados: Vec<(usize, Vec<PathBuf>)>,
+}
+
+/// Lo que devuelve una descarga simulada que termina sin error.
+fn descargado(numero: usize, extension: &str, ya_existia: bool) -> Descargado {
+    Descargado {
+        archivos: vec![PathBuf::from(format!("v{numero}.{extension}"))],
+        ya_existia,
+    }
 }
 
 fn error_simulado() -> Error {
@@ -41,11 +53,12 @@ impl PuertoLista<(usize, Guion)> for PuertoSimulado {
         self.empezados.push((posicion, total));
     }
 
-    fn descargar(&mut self, trabajo: &(usize, Guion)) -> Resultado<Vec<PathBuf>> {
+    fn descargar(&mut self, trabajo: &(usize, Guion)) -> Resultado<Descargado> {
         let (numero, guion) = *trabajo;
         self.descargados.push(numero);
         let resultado = match guion {
-            Guion::Bien => Ok(vec![PathBuf::from(format!("v{numero}.mp4"))]),
+            Guion::Bien => Ok(descargado(numero, "mp4", false)),
+            Guion::YaEstaba => Ok(descargado(numero, "mp4", true)),
             Guion::Detenida => {
                 self.cancelado = true;
                 Err(Error::Cancelada)
@@ -58,8 +71,9 @@ impl PuertoLista<(usize, Guion)> for PuertoSimulado {
         resultado
     }
 
-    fn anotar(&mut self, trabajo: &(usize, Guion), _archivos: Vec<PathBuf>, r: ResultadoDescarga) {
+    fn anotar(&mut self, trabajo: &(usize, Guion), archivos: Vec<PathBuf>, r: ResultadoDescarga) {
         self.anotados.push((trabajo.0, r));
+        self.archivos_anotados.push((trabajo.0, archivos));
     }
 }
 
@@ -82,6 +96,49 @@ fn todos_bien_acaba_completada_y_anota_cada_uno() {
         .anotados
         .iter()
         .all(|(_, r)| *r == ResultadoDescarga::Completada));
+}
+
+#[test]
+fn un_video_que_ya_estaba_se_anota_como_ya_descargado_con_su_ruta() {
+    let mut puerto = PuertoSimulado::default();
+    let fin = recorrer(&lista(&[Guion::YaEstaba]), &mut puerto);
+    assert_eq!(fin, FinDescarga::YaDescargada);
+    assert_eq!(puerto.anotados, vec![(1, ResultadoDescarga::YaDescargada)]);
+    assert_eq!(
+        puerto.archivos_anotados,
+        vec![(1, vec![PathBuf::from("v1.mp4")])]
+    );
+}
+
+#[test]
+fn una_lista_con_alguno_nuevo_acaba_completada_y_anota_cada_uno_fiel() {
+    let mut puerto = PuertoSimulado::default();
+    let fin = recorrer(
+        &lista(&[Guion::YaEstaba, Guion::Bien, Guion::YaEstaba]),
+        &mut puerto,
+    );
+    assert_eq!(fin, FinDescarga::Completada);
+    assert_eq!(
+        puerto.anotados,
+        vec![
+            (1, ResultadoDescarga::YaDescargada),
+            (2, ResultadoDescarga::Completada),
+            (3, ResultadoDescarga::YaDescargada)
+        ]
+    );
+    assert_eq!(
+        puerto.archivos_anotados[1],
+        (2, vec![PathBuf::from("v2.mp4")])
+    );
+}
+
+#[test]
+fn una_lista_que_ya_estaba_entera_acaba_ya_descargada() {
+    let control = ControlSimulado::default();
+    let mut puerto = PuertoDeInterfaz::default();
+    let fin = recorrer_con_control(&lista(&[Guion::YaEstaba; 2]), &control, &mut puerto);
+    assert_eq!(fin, FinDescarga::YaDescargada);
+    assert_eq!(control.usos.get(), 2);
 }
 
 #[test]
@@ -114,7 +171,7 @@ fn una_cancelacion_sin_marca_tambien_corta_la_lista() {
         fn empezar(&mut self, p: usize, t: usize, tr: &(usize, Guion)) {
             self.0.empezar(p, t, tr);
         }
-        fn descargar(&mut self, tr: &(usize, Guion)) -> Resultado<Vec<PathBuf>> {
+        fn descargar(&mut self, tr: &(usize, Guion)) -> Resultado<Descargado> {
             self.0.descargar(tr)
         }
         fn anotar(&mut self, tr: &(usize, Guion), a: Vec<PathBuf>, r: ResultadoDescarga) {
@@ -158,11 +215,23 @@ fn un_fallo_no_corta_la_lista_y_se_resume_al_final() {
         &lista(&[Guion::Bien, Guion::Falla, Guion::Bien]),
         &mut puerto,
     );
-    assert_eq!(fin, FinDescarga::Fallida(textos::lista_con_fallos(1, 3)));
+    assert_eq!(
+        fin,
+        FinDescarga::Fallida(crate::estado_descarga::MotivoDelFallo::Lista {
+            fallidos: 1,
+            total: 3,
+            ultimo: std::sync::Arc::new(error_simulado()),
+        })
+    );
     assert_eq!(puerto.descargados, vec![1, 2, 3]);
     assert_eq!(
         puerto.anotados[1],
-        (2, ResultadoDescarga::Fallida(error_simulado().to_string()))
+        (
+            2,
+            ResultadoDescarga::Fallida {
+                mensaje: error_simulado().to_string()
+            }
+        )
     );
 }
 
@@ -170,10 +239,7 @@ fn un_fallo_no_corta_la_lista_y_se_resume_al_final() {
 fn un_solo_video_fallido_devuelve_su_error() {
     let mut puerto = PuertoSimulado::default();
     let fin = recorrer(&lista(&[Guion::Falla]), &mut puerto);
-    assert_eq!(
-        fin,
-        FinDescarga::Fallida(textos::estado_error(&error_simulado()))
-    );
+    assert_eq!(fin, FinDescarga::Fallida(error_simulado().into()));
 }
 
 /// Control simulado: la marca de detener, como la de `ControlProceso`, y
@@ -210,12 +276,13 @@ impl PuertoDescarga<(usize, Guion), ControlSimulado> for PuertoDeInterfaz {
         &mut self,
         trabajo: &(usize, Guion),
         control: &ControlSimulado,
-    ) -> Resultado<Vec<PathBuf>> {
+    ) -> Resultado<Descargado> {
         let (numero, guion) = *trabajo;
         control.usos.set(control.usos.get() + 1);
         self.descargados.push(numero);
         let resultado = match guion {
-            Guion::Bien => Ok(vec![PathBuf::from(format!("v{numero}.mkv"))]),
+            Guion::Bien => Ok(descargado(numero, "mkv", false)),
+            Guion::YaEstaba => Ok(descargado(numero, "mkv", true)),
             Guion::Detenida => {
                 control.cancelado.set(true);
                 Err(Error::Cancelada)

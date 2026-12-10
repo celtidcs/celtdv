@@ -103,10 +103,10 @@ fn sin_descarga_detener_no_hace_nada() {
     assert!(descarga.detener().is_ok());
     assert_eq!(*descarga.estado(), EstadoDescarga::Inactivo);
     assert!(!descarga.en_curso() && !descarga.se_puede_detener());
-    assert!(descarga.rechazar("carpeta no válida".into()));
+    assert!(descarga.rechazar(Error::NadaQueDescargar));
     assert_eq!(
         *descarga.estado(),
-        EstadoDescarga::Fallido("carpeta no válida".into())
+        EstadoDescarga::Fallido(Error::NadaQueDescargar.into())
     );
 }
 
@@ -119,7 +119,10 @@ fn avanzar_y_terminar_siguen_las_reglas_del_estado() {
     assert!(descarga.avanzar(3));
     assert!(!descarga.avanzar(4));
     assert!(descarga.se_puede_detener());
-    assert!(descarga.terminar(FinDescarga::Fallida("e".into())));
+    assert!(descarga.terminar(FinDescarga::Fallida(Error::Cancelada.into())));
     assert!(!descarga.terminar(FinDescarga::Completada));
-    assert_eq!(*descarga.estado(), EstadoDescarga::Fallido("e".into()));
+    assert_eq!(
+        *descarga.estado(),
+        EstadoDescarga::Fallido(Error::Cancelada.into())
+    );
 }

@@ -9,18 +9,6 @@ use std::fmt;
 use std::io;
 use std::path::PathBuf;
 
-/// Gravedad de un error, para que la interfaz decida si el programa puede
-/// seguir o tiene que detenerse.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Gravedad {
-    /// El usuario puede corregir la causa y volver a intentarlo sin reiniciar
-    /// (por ejemplo, una URL mal escrita o un vídeo que no existe).
-    Recuperable,
-    /// El programa no puede funcionar hasta que se corrija la causa y se
-    /// reinicie (configuración inválida, dependencias sin instalar…).
-    Fatal,
-}
-
 /// Causa por la que un valor de la configuración o de la entrada del usuario
 /// no es válido.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,6 +30,9 @@ pub enum MotivoInvalidez {
     NombreRemotoNoValido,
     /// La página de la última publicación no termina en `/releases/latest`.
     PaginaUltimaNoValida,
+    /// La sección de los componentes no tiene exactamente uno por
+    /// componente.
+    ComponentesIncompletos,
 }
 
 /// Causa por la que la carpeta de destino no vale.
@@ -145,8 +136,18 @@ pub enum Error {
         carpeta: PathBuf,
         probados: Vec<String>,
     },
-    /// El archivo de historial está dañado o es de otra versión.
+    /// El archivo de historial está dañado.
     HistorialDanado { ruta: PathBuf, detalle: String },
+    /// El archivo de historial es de una versión de formato que este
+    /// programa no conoce.
+    HistorialVersionDesconocida { ruta: PathBuf, version: u32 },
+    /// El historial no se pudo leer al arrancar: para no perderlo, esta
+    /// sesión no lo modifica.
+    HistorialSinLeer { ruta: PathBuf },
+    /// Un binario de un paquete pasa del tamaño máximo al descomprimirlo.
+    BinarioDemasiadoGrande { ruta: PathBuf, bytes_maximos: u64 },
+    /// yt-dlp no respondió a una consulta en su tiempo máximo y se detuvo.
+    ConsultaSinRespuesta { segundos: u64 },
     /// El usuario detuvo la descarga.
     Cancelada,
     /// Se pidió otra descarga con una en curso.
@@ -162,30 +163,6 @@ pub enum Error {
         /// Última línea de error que escribió el programa, si escribió alguna.
         ultimo_error: Option<String>,
     },
-}
-
-impl Error {
-    /// Devuelve la gravedad del error.
-    ///
-    /// Los fallos de una descarga concreta de vídeo son recuperables; el
-    /// resto impide que el programa funcione y son fatales.
-    pub fn gravedad(&self) -> Gravedad {
-        match self {
-            Error::ProcesoFallido { .. }
-            | Error::LanzarProceso { .. }
-            | Error::SinExploradorDeArchivos { .. }
-            | Error::Cancelada
-            | Error::DescargaEnCurso
-            | Error::NadaQueDescargar
-            | Error::CarpetaDestinoNoValida { .. }
-            | Error::HistorialDanado { .. } => Gravedad::Recuperable,
-            Error::ValorNoValido {
-                motivo: MotivoInvalidez::UrlVideoMalFormada,
-                ..
-            } => Gravedad::Recuperable,
-            _ => Gravedad::Fatal,
-        }
-    }
 }
 
 impl fmt::Display for Error {

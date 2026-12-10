@@ -3,7 +3,6 @@
 
 use std::collections::HashMap;
 use std::io::Write;
-use std::sync::Mutex;
 
 use sha2::{Digest, Sha256};
 
@@ -163,7 +162,7 @@ struct Escenario {
     _temporal: tempfile::TempDir,
     configuracion: Configuracion,
     carpetas: CarpetasPortables,
-    cerrojo: Mutex<()>,
+    cerrojo: std::sync::RwLock<()>,
 }
 
 fn escenario() -> Escenario {
@@ -174,12 +173,12 @@ fn escenario() -> Escenario {
         panic!("configuración por defecto inválida");
     };
     let carpetas = CarpetasPortables::desde_base(temporal.path(), &configuracion.carpetas);
-    assert!(crear_carpetas(&carpetas).is_ok());
+    assert!(carpetas.crear().is_ok());
     Escenario {
         _temporal: temporal,
         configuracion,
         carpetas,
-        cerrojo: Mutex::new(()),
+        cerrojo: std::sync::RwLock::new(()),
     }
 }
 
@@ -188,7 +187,7 @@ fn comprobar(
     fuente: &FuenteSimulada,
     probador_acepta: bool,
     ahora: u64,
-    forzar: bool,
+    modo: ModoDeComprobacion,
 ) -> Resultado<ResultadoComprobacion> {
     let probador = ProbadorSimulado(probador_acepta);
     let instalador = Instalador::nuevo(
@@ -200,7 +199,7 @@ fn comprobar(
         &e.carpetas,
         &e.cerrojo,
     );
-    instalador.comprobar(Componente::YtDlp, ahora, forzar, &mut |_| {})
+    instalador.comprobar(Componente::YtDlp, ahora, modo, &mut |_| {})
 }
 
 fn binario_ytdlp(e: &Escenario) -> PathBuf {
@@ -220,7 +219,13 @@ fn sin_restos(e: &Escenario) {
 fn instalado_v1() -> Escenario {
     let e = escenario();
     let fuente = fuente_ytdlp("2026.11.30", b"2026.11.30", &sha256(b"2026.11.30"));
-    let resultado = comprobar(&e, &fuente, true, AHORA - 2 * DIA, false);
+    let resultado = comprobar(
+        &e,
+        &fuente,
+        true,
+        AHORA - 2 * DIA,
+        ModoDeComprobacion::Automatica,
+    );
     assert!(
         matches!(resultado, Ok(ResultadoComprobacion::Actualizado { .. })),
         "{resultado:?}"
@@ -245,7 +250,7 @@ fn primera_instalacion_verifica_con_la_lista_oficial() {
 fn huella_incorrecta_no_instala_y_borra_el_archivo() {
     let e = escenario();
     let fuente = fuente_ytdlp("2026.12.06", b"manipulado", &sha256(b"original"));
-    let resultado = comprobar(&e, &fuente, true, AHORA, false);
+    let resultado = comprobar(&e, &fuente, true, AHORA, ModoDeComprobacion::Automatica);
     assert!(
         matches!(resultado, Err(Error::HuellaNoCoincide { .. })),
         "{resultado:?}"
@@ -263,7 +268,7 @@ fn archivo_ausente_de_la_lista_no_se_instala() {
     let e = escenario();
     let fuente = publicacion_ytdlp("2026.12.06", &format!("{}  yt-dlp.exe\n", "0".repeat(64)))
         .con(&format!("{BASE_YTDLP}/2026.12.06/yt-dlp_linux"), b"x");
-    let resultado = comprobar(&e, &fuente, true, AHORA, false);
+    let resultado = comprobar(&e, &fuente, true, AHORA, ModoDeComprobacion::Automatica);
     assert!(
         matches!(resultado, Err(Error::HuellaAusenteEnLista { .. })),
         "{resultado:?}"
@@ -275,7 +280,7 @@ fn archivo_ausente_de_la_lista_no_se_instala() {
 fn version_posterior_sustituye_a_la_instalada() {
     let e = instalado_v1();
     let fuente = fuente_ytdlp("2026.12.06", b"2026.12.06", &sha256(b"2026.12.06"));
-    let resultado = comprobar(&e, &fuente, true, AHORA, false);
+    let resultado = comprobar(&e, &fuente, true, AHORA, ModoDeComprobacion::Automatica);
     match resultado {
         Ok(ResultadoComprobacion::Actualizado { anterior, nueva }) => {
             assert_eq!(anterior.as_deref(), Some("2026.11.30"));
@@ -294,7 +299,7 @@ fn version_posterior_sustituye_a_la_instalada() {
 fn binario_nuevo_que_no_ejecuta_conserva_el_anterior() {
     let e = instalado_v1();
     let fuente = fuente_ytdlp("2026.12.06", b"2026.12.06", &sha256(b"2026.12.06"));
-    let resultado = comprobar(&e, &fuente, false, AHORA, false);
+    let resultado = comprobar(&e, &fuente, false, AHORA, ModoDeComprobacion::Automatica);
     assert!(
         matches!(resultado, Ok(ResultadoComprobacion::Fallida(_))),
         "{resultado:?}"
@@ -312,10 +317,10 @@ fn binario_nuevo_que_no_ejecuta_conserva_el_anterior() {
 fn con_una_descarga_en_curso_se_pospone() {
     let e = instalado_v1();
     let fuente = fuente_ytdlp("2026.12.06", b"2026.12.06", &sha256(b"2026.12.06"));
-    let Ok(_descarga_en_curso) = e.cerrojo.lock() else {
+    let Ok(_descarga_en_curso) = e.cerrojo.read() else {
         panic!("cerrojo");
     };
-    let resultado = comprobar(&e, &fuente, true, AHORA, false);
+    let resultado = comprobar(&e, &fuente, true, AHORA, ModoDeComprobacion::Automatica);
     assert!(
         matches!(resultado, Ok(ResultadoComprobacion::Pospuesta)),
         "{resultado:?}"
@@ -330,7 +335,13 @@ fn con_una_descarga_en_curso_se_pospone() {
 #[test]
 fn sin_red_se_sigue_con_lo_instalado() {
     let e = instalado_v1();
-    let resultado = comprobar(&e, &FuenteSimulada::default(), true, AHORA, false);
+    let resultado = comprobar(
+        &e,
+        &FuenteSimulada::default(),
+        true,
+        AHORA,
+        ModoDeComprobacion::Automatica,
+    );
     assert!(
         matches!(
             resultado,
@@ -347,7 +358,13 @@ fn sin_red_se_sigue_con_lo_instalado() {
 #[test]
 fn sin_red_y_sin_instalar_es_error() {
     let e = escenario();
-    let resultado = comprobar(&e, &FuenteSimulada::default(), true, AHORA, false);
+    let resultado = comprobar(
+        &e,
+        &FuenteSimulada::default(),
+        true,
+        AHORA,
+        ModoDeComprobacion::Automatica,
+    );
     assert!(matches!(resultado, Err(Error::Red { .. })), "{resultado:?}");
 }
 
@@ -357,15 +374,21 @@ fn dentro_del_intervalo_no_se_consulta_y_forzar_si() {
     // La última comprobación fue hace 2 días; tras otra ahora, no toca.
     let fuente = fuente_ytdlp("2026.11.30", b"2026.11.30", &sha256(b"2026.11.30"));
     assert!(matches!(
-        comprobar(&e, &fuente, true, AHORA, false),
+        comprobar(&e, &fuente, true, AHORA, ModoDeComprobacion::Automatica),
         Ok(ResultadoComprobacion::AlDia)
     ));
     assert!(matches!(
-        comprobar(&e, &FuenteSimulada::default(), true, AHORA + 3600, false),
+        comprobar(
+            &e,
+            &FuenteSimulada::default(),
+            true,
+            AHORA + 3600,
+            ModoDeComprobacion::Automatica
+        ),
         Ok(ResultadoComprobacion::NoTocaba)
     ));
     assert!(matches!(
-        comprobar(&e, &fuente, true, AHORA + 3600, true),
+        comprobar(&e, &fuente, true, AHORA + 3600, ModoDeComprobacion::Forzada),
         Ok(ResultadoComprobacion::AlDia)
     ));
 }
@@ -406,7 +429,7 @@ fn firma_no_valida_no_instala_y_sigue_con_lo_instalado() {
             &format!("{BASE_YTDLP}/2026.12.06/yt-dlp_linux"),
             b"2026.12.06",
         );
-    let resultado = comprobar(&e, &fuente, true, AHORA, false);
+    let resultado = comprobar(&e, &fuente, true, AHORA, ModoDeComprobacion::Automatica);
     assert!(
         matches!(
             resultado,
@@ -440,7 +463,7 @@ fn sin_firma_no_se_instala() {
             &format!("{BASE_YTDLP}/2026.12.06/yt-dlp_linux"),
             b"2026.12.06",
         );
-    let resultado = comprobar(&e, &fuente, true, AHORA, false);
+    let resultado = comprobar(&e, &fuente, true, AHORA, ModoDeComprobacion::Automatica);
     assert!(matches!(resultado, Err(Error::Red { .. })), "{resultado:?}");
     assert!(!binario_ytdlp(&e).exists());
     sin_restos(&e);
@@ -453,7 +476,7 @@ fn la_firma_se_comprueba_aunque_no_haya_que_actualizar() {
     let url_lista = format!("{BASE_YTDLP}/2026.11.30/SHA2-256SUMS");
     let fuente =
         publicacion_ytdlp("2026.11.30", &lista).con(&format!("{url_lista}.sig"), b"basura");
-    let resultado = comprobar(&e, &fuente, true, AHORA, true);
+    let resultado = comprobar(&e, &fuente, true, AHORA, ModoDeComprobacion::Forzada);
     assert!(
         matches!(
             resultado,
@@ -470,7 +493,7 @@ const YTDLP_V1_OTRO: &[u8] = b"2026.11.30\n";
 fn yt_dlp_no_se_reinstala_con_la_misma_etiqueta_y_otra_huella() {
     let e = instalado_v1();
     let fuente = fuente_ytdlp("2026.11.30", YTDLP_V1_OTRO, &sha256(YTDLP_V1_OTRO));
-    let resultado = comprobar(&e, &fuente, true, AHORA, true);
+    let resultado = comprobar(&e, &fuente, true, AHORA, ModoDeComprobacion::Forzada);
     assert!(
         matches!(resultado, Ok(ResultadoComprobacion::AlDia)),
         "{resultado:?}"
@@ -489,11 +512,17 @@ fn yt_dlp_no_vuelve_a_una_version_anterior_aunque_la_firma_sea_valida() {
     let e = escenario();
     let fuente = fuente_ytdlp("2026.12.06", b"2026.12.06", &sha256(b"2026.12.06"));
     assert!(matches!(
-        comprobar(&e, &fuente, true, AHORA - 2 * DIA, false),
+        comprobar(
+            &e,
+            &fuente,
+            true,
+            AHORA - 2 * DIA,
+            ModoDeComprobacion::Automatica
+        ),
         Ok(ResultadoComprobacion::Actualizado { .. })
     ));
     let anterior = fuente_ytdlp("2026.11.30", b"2026.11.30", &sha256(b"2026.11.30"));
-    let resultado = comprobar(&e, &anterior, true, AHORA, true);
+    let resultado = comprobar(&e, &anterior, true, AHORA, ModoDeComprobacion::Forzada);
     assert!(
         matches!(resultado, Ok(ResultadoComprobacion::AlDia)),
         "{resultado:?}"
@@ -511,7 +540,7 @@ fn un_yt_dlp_que_dice_otra_version_que_la_pedida_no_se_instala() {
     let e = instalado_v1();
     // Lista firmada de 2026.12.06 con el binario de 2026.11.30.
     let fuente = fuente_ytdlp("2026.12.06", b"2026.11.30 ", &sha256(b"2026.11.30 "));
-    let resultado = comprobar(&e, &fuente, true, AHORA, true);
+    let resultado = comprobar(&e, &fuente, true, AHORA, ModoDeComprobacion::Forzada);
     assert!(
         matches!(
             resultado,
@@ -537,7 +566,7 @@ fn una_redireccion_a_otro_repositorio_no_instala() {
         ULTIMA_YTDLP,
         "https://github.com/otro/yt-dlp/releases/tag/2026.12.06",
     );
-    let resultado = comprobar(&e, &fuente, true, AHORA, false);
+    let resultado = comprobar(&e, &fuente, true, AHORA, ModoDeComprobacion::Automatica);
     assert!(
         matches!(resultado, Err(Error::RedireccionNoValida { .. })),
         "{resultado:?}"
@@ -550,7 +579,7 @@ fn sin_redireccion_no_instala() {
     let e = escenario();
     let mut fuente = fuente_ytdlp("2026.12.06", b"2026.12.06", &sha256(b"2026.12.06"));
     fuente.redirecciones.clear();
-    let resultado = comprobar(&e, &fuente, true, AHORA, false);
+    let resultado = comprobar(&e, &fuente, true, AHORA, ModoDeComprobacion::Automatica);
     assert!(
         matches!(
             resultado,
@@ -565,7 +594,7 @@ fn una_lista_demasiado_grande_no_se_acepta() {
     let e = escenario();
     let enorme = "0".repeat(BYTES_MAXIMOS_DE_LISTA + 1);
     let fuente = publicacion_ytdlp("2026.12.06", &enorme);
-    let resultado = comprobar(&e, &fuente, true, AHORA, false);
+    let resultado = comprobar(&e, &fuente, true, AHORA, ModoDeComprobacion::Automatica);
     assert!(
         matches!(resultado, Err(Error::EscribirDescarga { .. })),
         "{resultado:?}"
@@ -609,7 +638,12 @@ fn comprobar_deno(e: &Escenario, fuente: &FuenteSimulada) -> Resultado<Resultado
         &e.carpetas,
         &e.cerrojo,
     );
-    instalador.comprobar(Componente::Deno, AHORA, true, &mut |_| {})
+    instalador.comprobar(
+        Componente::Deno,
+        AHORA,
+        ModoDeComprobacion::Forzada,
+        &mut |_| {},
+    )
 }
 
 /// Sin lista firmada, la misma etiqueta con otra huella oficial se
@@ -689,9 +723,12 @@ fn comprobar_ffmpeg(
         &e.cerrojo,
     );
     let mut eventos = Vec::new();
-    let resultado = instalador.comprobar(Componente::Ffmpeg, AHORA, true, &mut |evento| {
-        eventos.push(evento)
-    });
+    let resultado = instalador.comprobar(
+        Componente::Ffmpeg,
+        AHORA,
+        ModoDeComprobacion::Forzada,
+        &mut |evento| eventos.push(evento),
+    );
     (resultado, eventos)
 }
 

@@ -11,7 +11,6 @@ use std::path::Path;
 
 use celtdv::config::{es_nombre_simple, HuellaSha256, UrlHttps};
 use serde::Deserialize;
-use sha2::{Digest, Sha256};
 
 use crate::Resultado;
 
@@ -60,16 +59,14 @@ pub fn leer(texto: &str) -> Resultado<Empaquetado> {
         toml::from_str(texto).map_err(|e| format!("empaquetado.toml: {e}"))?;
     for licencia in &empaquetado.licencias {
         if !es_nombre_simple(&licencia.archivo) {
-            return Err(format!(
-                "nombre de licencia no válido: {}",
-                licencia.archivo
-            ));
+            return Err(format!("nombre de licencia no válido: {}", licencia.archivo).into());
         }
         if !origen_valido(&licencia.origen) {
             return Err(format!(
                 "el origen de {} tiene que ser un archivo de {CARPETA_DEL_REPOSITORIO}: {}",
                 licencia.archivo, licencia.origen
-            ));
+            )
+            .into());
         }
     }
     Ok(empaquetado)
@@ -83,12 +80,10 @@ fn origen_valido(origen: &str) -> bool {
         .is_some_and(es_nombre_simple)
 }
 
-/// Huella sha256 de `bytes` en hexadecimal y minúsculas.
+/// Huella sha256 de `bytes` en hexadecimal y minúsculas (la misma función
+/// que usa el instalador).
 pub fn huella_de(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|octeto| format!("{octeto:02x}"))
-        .collect()
+    celtdv::instalador::huella::de_bytes(bytes)
 }
 
 /// Comprueba que `bytes` tiene la huella fijada de `licencia`.
@@ -104,7 +99,8 @@ pub fn comprobar(licencia: &Licencia, bytes: &[u8]) -> Resultado<()> {
         "la licencia {} no coincide con su huella fijada: esperada {}, calculada {calculada}",
         licencia.archivo,
         licencia.sha256.como_texto()
-    ))
+    )
+    .into())
 }
 
 /// Copia a `destino` las licencias del repositorio `raiz`, comprobando la
@@ -150,7 +146,7 @@ pub fn comprobar_carpeta(empaquetado: &Empaquetado, carpeta: &Path) -> Resultado
     if encontrados != esperados {
         return Err(format!(
             "las licencias del paquete no son las fijadas: hay {encontrados:?}, se esperan {esperados:?}"
-        ));
+        ).into());
     }
     for licencia in &empaquetado.licencias {
         let ruta = carpeta.join(&licencia.archivo);

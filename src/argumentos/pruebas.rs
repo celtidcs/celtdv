@@ -1,6 +1,7 @@
 //! Pruebas de `argumentos`.
 
 use super::*;
+use crate::carpeta_destino::CarpetaDestino;
 
 fn herramientas() -> RutasHerramientas {
     let base = std::env::temp_dir().join("portable").join("datos");
@@ -296,4 +297,87 @@ fn las_demas_lineas_no_son_internas() {
             "{linea}"
         );
     }
+}
+
+fn exacta(alto: u32, fps: Option<u32>) -> Formato {
+    Formato::Video(Calidad::Exacta(Resolucion { alto, fps }))
+}
+
+#[test]
+fn el_video_exacto_lleva_su_resolucion_en_el_nombre() {
+    let args = construir(&peticion(exacta(1080, Some(60))), &herramientas());
+    assert_eq!(
+        valor_tras(&args, "-o"),
+        Some("%(title)s [1080p60].%(ext)s".into())
+    );
+    assert_eq!(
+        plantilla_nombre_salida(exacta(1080, None)),
+        "%(title)s [1080p].%(ext)s"
+    );
+}
+
+#[test]
+fn dos_resoluciones_del_mismo_video_dan_dos_nombres() {
+    let opciones = [
+        exacta(2160, Some(60)),
+        exacta(1080, Some(60)),
+        exacta(1080, Some(30)),
+        exacta(1080, None),
+        exacta(360, Some(30)),
+    ];
+    let nombres: std::collections::BTreeSet<String> = opciones
+        .iter()
+        .map(|f| plantilla_nombre_salida(*f))
+        .collect();
+    assert_eq!(nombres.len(), opciones.len(), "{nombres:?}");
+}
+
+#[test]
+fn sin_resolucion_exacta_el_nombre_lleva_la_que_descarga_yt_dlp() {
+    let esperado = "%(title)s [%(height&{}p|audio)s%(fps&{:.0f}|)s].%(ext)s";
+    for calidad in [Calidad::Mejor, Calidad::Maxima(720)] {
+        let args = construir(&peticion(Formato::Video(calidad)), &herramientas());
+        assert_eq!(
+            valor_tras(&args, "-o"),
+            Some(esperado.into()),
+            "{calidad:?}"
+        );
+    }
+}
+
+#[test]
+fn el_audio_no_cambia_de_nombre() {
+    assert_eq!(plantilla_nombre_salida(Formato::Audio), "%(title)s.%(ext)s");
+}
+
+/// C1: con el identificador, el nombre lleva `[%(id)s]` justo antes de la
+/// extensión, en vídeo y en audio.
+#[test]
+fn la_plantilla_con_identificador_lo_pone_antes_de_la_extension() {
+    assert_eq!(
+        plantilla_de(Formato::Audio, NombreDeSalida::ConIdentificador),
+        "%(title)s [%(id)s].%(ext)s"
+    );
+    assert_eq!(
+        plantilla_de(exacta(1080, None), NombreDeSalida::ConIdentificador),
+        "%(title)s [1080p] [%(id)s].%(ext)s"
+    );
+    assert_eq!(
+        plantilla_de(Formato::Audio, NombreDeSalida::Titulo),
+        plantilla_nombre_salida(Formato::Audio)
+    );
+}
+
+/// Un avi sin marcas de tiempo (archive.org BigBuckBunny_328, DivX) no se
+/// podía pasar a mkv: ffmpeg decía «Can't write packet with unknown
+/// timestamp». El cambio de contenedor genera las marcas que faltan.
+#[test]
+fn el_cambio_a_mkv_genera_las_marcas_de_tiempo_que_faltan() {
+    let args = construir(&peticion(Formato::Video(Calidad::Mejor)), &herramientas());
+    assert_eq!(
+        valor_tras(&args, "--postprocessor-args"),
+        Some("VideoRemuxer+ffmpeg_i:-fflags +genpts".into())
+    );
+    let audio = construir(&peticion(Formato::Audio), &herramientas());
+    assert!(posicion(&audio, "--postprocessor-args").is_none());
 }

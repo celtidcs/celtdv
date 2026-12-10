@@ -4,6 +4,8 @@
 
 fn main() {
     println!("cargo:rerun-if-changed=recursos/celtdv.rc");
+    // La misma ruta que `celtdv::icono::RUTA_DEL_ICONO` (build.rs no puede
+    // depender del programa).
     println!("cargo:rerun-if-changed=recursos/celtdv.ico");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;

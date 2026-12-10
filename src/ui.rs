@@ -7,68 +7,92 @@
 //! [`Aplicacion::dibujar`] es la única función de dibujo: la llama la
 //! ventana de eframe y, sin ventana, la inspección ([`crate::inspeccion`]).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 use std::thread;
 
 use eframe::egui;
-use rfd::FileDialog;
 
-use crate::argumentos::{Calidad, Formato, PeticionDescarga, Resolucion, UrlVideo};
+use crate::argumentos::Resolucion;
 use crate::aviso_de_version::{self, ResultadoDeVersion};
 use crate::carpeta_destino::CarpetaDestino;
 use crate::descarga_en_curso::DescargaEnCurso;
 use crate::errores::{Error, Resultado};
 pub use crate::estado_descarga::EstadoDescarga;
 use crate::estado_descarga::FinDescarga;
-use crate::formatos::{EntradaLista, InfoConsulta};
-use crate::historial::{EntradaHistorial, ResultadoDescarga};
+use crate::formatos::InfoConsulta;
+use crate::historial::EntradaHistorial;
 use crate::icono;
-use crate::instalador::EventoPreparacion;
-use crate::lista_descargas::{self, PuertoDescarga};
+use crate::instalador::{EventoPreparacion, ModoDeComprobacion, ResultadoComprobacion};
 use crate::plataforma::Componente;
-use crate::proceso::{ControlProceso, LineaSalida, ReceptorLineas};
-use crate::registro;
-use crate::servicio::{segundos_unix_ahora, Contexto, VersionInstalada};
+use crate::proceso::ControlProceso;
+use crate::servicio::{Contexto, Servicio, ServicioDeLaInterfaz, VersionInstalada};
 use crate::textos;
+
+use componentes::PanelComponentes;
+pub use formulario::{EleccionFormato, EntradaMarcable, EstadoConsulta, Formulario};
+#[cfg(test)]
+use puerto::Trabajo;
+use puerto::{descargar_en_orden, DescargaPreparada};
+pub use registro_visible::Registro;
+#[cfg(test)]
+use registro_visible::LINEAS_MAXIMAS_REGISTRO;
 
 /// Identificador de la aplicación para el escritorio: el app_id de
 /// Wayland (`xdg_toplevel.set_app_id`) y la clase de la ventana en X11. El
 /// escritorio busca el icono en el archivo `<identificador>.desktop`, que
 /// lleva el paquete de Linux
 /// (https://specifications.freedesktop.org/desktop-entry-spec/latest/).
-pub const ID_DE_LA_APLICACION: &str = "CeltDV";
+pub const ID_DE_LA_APLICACION: &str = crate::identidad::NOMBRE_VISIBLE;
 
-/// Tamaño inicial de la ventana en puntos lógicos.
-pub const TAMANO_VENTANA: [f32; 2] = [720.0, 760.0];
+/// Tamaño inicial del área de la ventana en puntos lógicos. Cabe entero,
+/// centrado, en [`PANTALLA_MINIMA`] con la barra de tareas
+/// ([`cabe_centrada`]); lo que no cabe se alcanza con el desplazamiento de
+/// la pantalla principal.
+pub const TAMANO_VENTANA: [f32; 2] = [720.0, 580.0];
 
-/// Alturas máximas de los registros y listas, en puntos.
-const ALTURA_REGISTRO_PREPARACION: f32 = 350.0;
-const ALTURA_REGISTRO_DESCARGA: f32 = 180.0;
-const ALTURA_LISTA_VIDEOS: f32 = 180.0;
-const ALTURA_HISTORIAL: f32 = 200.0;
+/// Tamaño mínimo del área de la ventana: el ancho en que aún caben los
+/// campos con su botón al lado y la fila de botones.
+pub const TAMANO_MINIMO_VENTANA: [f32; 2] = [560.0, 400.0];
 
-/// Anchura reservada al botón «Explorar…» y al de consultar junto a sus
-/// campos.
-const ANCHURA_BOTON_LATERAL: f32 = 150.0;
+// El mínimo no puede pasar del tamaño inicial.
+const _: () = assert!(
+    TAMANO_MINIMO_VENTANA[0] <= TAMANO_VENTANA[0] && TAMANO_MINIMO_VENTANA[1] <= TAMANO_VENTANA[1]
+);
 
-/// Tamaño mínimo de los botones principales.
-const TAMANO_BOTON_PRINCIPAL: [f32; 2] = [120.0, 30.0];
+/// Pantalla más pequeña en que la ventana inicial debe caber entera
+/// (orden del autor del 2026-12-09: 1024×768 con barra de tareas).
+pub const PANTALLA_MINIMA: [f32; 2] = [1024.0, 768.0];
 
-/// Separaciones verticales.
-const SEPARACION_PEQUENA: f32 = 4.0;
-const SEPARACION: f32 = 8.0;
-const SEPARACION_GRANDE: f32 = 12.0;
+/// Alto de la barra de tareas de Windows 11 a escala 100 %, medido en una
+/// captura de 1024×768 (de la fila 720 a la 768).
+pub const ALTO_BARRA_DE_TAREAS: f32 = 48.0;
 
-/// Líneas máximas que se conservan en cada registro visible, para que una
-/// descarga larga no haga crecer la memoria sin límite.
-const LINEAS_MAXIMAS_REGISTRO: usize = 2000;
+/// Lo que el marco de la ventana añade al área, ancho y alto: bordes de 8
+/// puntos por lado y barra de título de 32, con margen sobre lo medido en
+/// la misma captura de Windows 11.
+pub const MARCO_DE_LA_VENTANA: [f32; 2] = [16.0, 40.0];
 
-/// Alturas estándar que se ofrecen como máximo para una lista de
-/// reproducción (cada vídeo tiene las suyas): las resoluciones habituales
-/// de los sitios de vídeo, de 4K a 360p.
-const ALTURAS_MAXIMAS_LISTA: [u32; 6] = [2160, 1440, 1080, 720, 480, 360];
+/// Indica si una ventana con área `tamano`, centrada como la centra eframe
+/// (`(pantalla - área) / 2`, función `initialize_or_update_viewport_builder`
+/// de eframe 0.37, `src/native/epi_integration.rs`), queda entera en
+/// `pantalla` sin tapar la barra de tareas. Lógica pura.
+#[must_use]
+pub fn cabe_centrada(
+    tamano: [f32; 2],
+    pantalla: [f32; 2],
+    marco: [f32; 2],
+    alto_barra_de_tareas: f32,
+) -> bool {
+    let [ancho, alto] = tamano;
+    let izquierda = (pantalla[0] - ancho) / 2.0;
+    let arriba = (pantalla[1] - alto) / 2.0;
+    izquierda >= 0.0
+        && arriba >= 0.0
+        && izquierda + ancho + marco[0] <= pantalla[0]
+        && arriba + alto + marco[1] <= pantalla[1] - alto_barra_de_tareas
+}
 
 /// Origen de las anotaciones del registro de errores.
 const ORIGEN_AVISO_VERSION: &str = "aviso de versión";
@@ -93,6 +117,14 @@ impl Arranque {
         dialogos_nativos: true,
         aviso_de_version: true,
     };
+
+    /// Arranque de la inspección sin ventana: sin trabajos de arranque ni
+    /// diálogos nativos, que nadie podría cerrar.
+    pub const INSPECCION: Arranque = Arranque {
+        comprobar_al_arrancar: false,
+        dialogos_nativos: false,
+        aviso_de_version: false,
+    };
 }
 
 /// Abre la ventana y ejecuta el bucle de eventos.
@@ -108,10 +140,12 @@ pub fn ejecutar(contexto: Result<Contexto, Error>) -> Result<(), eframe::Error> 
     let opciones = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size(TAMANO_VENTANA)
+            .with_min_inner_size(TAMANO_MINIMO_VENTANA)
             .with_title(textos::TITULO)
             .with_app_id(ID_DE_LA_APLICACION)
             .with_icon(Arc::new(icono_ventana))
             .with_resizable(true),
+        centered: true,
         ..Default::default()
     };
     eframe::run_native(
@@ -119,15 +153,6 @@ pub fn ejecutar(contexto: Result<Contexto, Error>) -> Result<(), eframe::Error> 
         opciones,
         Box::new(|_cc| Ok(Box::new(Aplicacion::nueva(contexto, Arranque::NORMAL)))),
     )
-}
-
-/// Tipo de salida elegido en la interfaz.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum EleccionFormato {
-    /// Vídeo, en mkv.
-    Video,
-    /// Audio mp3.
-    Audio,
 }
 
 /// Mensajes de los hilos de trabajo hacia la interfaz.
@@ -138,14 +163,11 @@ pub(crate) enum Mensaje {
     Evento(EventoPreparacion),
     /// Terminó una comprobación de componentes: resumen y error fatal si
     /// faltaba algo que no se pudo instalar.
-    ComprobacionTerminada {
-        resumen: Vec<String>,
-        fatal: Option<String>,
-    },
+    ComprobacionTerminada(Resultado<Vec<(Componente, ResultadoComprobacion)>>),
     /// Terminó una consulta de formatos.
     ConsultaTerminada {
         url: String,
-        resultado: Result<InfoConsulta, String>,
+        resultado: Resultado<InfoConsulta>,
     },
     /// Empieza el vídeo `actual` de la lista.
     ProgresoLista { actual: usize },
@@ -153,6 +175,8 @@ pub(crate) enum Mensaje {
     DescargaTerminada(FinDescarga),
     /// El historial cambió.
     HistorialCambiado,
+    /// Versiones instaladas, leídas en un hilo de trabajo.
+    Versiones(Vec<VersionInstalada>),
 }
 
 /// Fase de la aplicación.
@@ -166,87 +190,18 @@ pub enum Fase {
     ErrorFatal(String),
 }
 
-/// Lo que se sabe de la URL escrita.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum EstadoConsulta {
-    /// No se ha consultado.
-    Ninguna,
-    /// Consulta en curso.
-    Consultando,
-    /// Un vídeo y sus resoluciones reales.
-    Video {
-        titulo: String,
-        resoluciones: Vec<Resolucion>,
-    },
-    /// Una lista y sus vídeos, cada uno con su casilla.
-    Lista {
-        titulo: String,
-        entradas: Vec<(EntradaLista, bool)>,
-    },
-    /// La consulta falló.
-    Fallida(String),
-}
-
-/// Registro de líneas con tope.
-#[derive(Default)]
-pub struct Registro(Vec<String>);
-
-impl Registro {
-    fn anotar(&mut self, linea: String) {
-        if self.0.len() >= LINEAS_MAXIMAS_REGISTRO {
-            self.0.remove(0);
-        }
-        self.0.push(linea);
-    }
-
-    fn vaciar(&mut self) {
-        self.0.clear();
-    }
-
-    fn mostrar(&self, ui: &mut egui::Ui, altura: f32, id: &str) {
-        egui::ScrollArea::vertical()
-            .id_salt(id)
-            .max_height(altura)
-            .stick_to_bottom(true)
-            .show(ui, |ui| {
-                // Las líneas largas, como las rutas, se parten dentro del
-                // ancho de la ventana.
-                for linea in &self.0 {
-                    ui.add(egui::Label::new(egui::RichText::new(linea).monospace()).wrap());
-                }
-            });
-    }
-
-    /// Líneas guardadas.
-    pub fn lineas(&self) -> &[String] {
-        &self.0
-    }
-}
-
 /// Estado de la aplicación.
 pub struct Aplicacion {
-    contexto: Option<Arc<Contexto>>,
+    contexto: Option<Servicio>,
     fase: Fase,
     dialogos_nativos: bool,
     registro_preparacion: Registro,
     registro_descarga: Registro,
-    url: String,
-    carpeta_destino: String,
-    formato: EleccionFormato,
-    consulta: EstadoConsulta,
-    /// URL a la que corresponde `consulta`.
-    url_consultada: String,
-    /// Resolución exacta elegida para un vídeo; `None` es «Mejor».
-    resolucion: Option<Resolucion>,
-    /// Altura máxima para una lista; `None` es «Mejor».
-    altura_maxima: Option<u32>,
+    formulario: Formulario,
     descarga: DescargaEnCurso<ControlProceso>,
-    comprobando: bool,
-    resultado_comprobacion: Vec<String>,
-    versiones: Vec<VersionInstalada>,
-    /// Lo que se está haciendo ahora con cada componente, mientras se
-    /// comprueba o se instala.
-    en_curso: Vec<(Componente, String)>,
+    /// Control de la consulta en curso, para cancelarla.
+    control_consulta: Option<Arc<ControlProceso>>,
+    componentes: PanelComponentes,
     historial: Vec<EntradaHistorial>,
     version_nueva: Option<aviso_version_github::AvisoDeVersionNueva>,
     canal_version: Option<Receiver<ResultadoDeVersion>>,
@@ -254,68 +209,45 @@ pub struct Aplicacion {
     receptor: Receiver<Mensaje>,
 }
 
+/// Arranca la comprobación de versión nueva del programa, que anota sus
+/// fallos en el registro de errores del servicio.
+fn arrancar_aviso_de_version(
+    contexto: &(dyn ServicioDeLaInterfaz + Send + Sync),
+) -> Option<Receiver<ResultadoDeVersion>> {
+    let registro = contexto.registro_de_errores().clone();
+    let registrar: aviso_de_version::Registro = Arc::new(move |fallo| {
+        registro.anotar_aviso(ORIGEN_AVISO_VERSION, fallo);
+    });
+    aviso_de_version::arrancar(
+        &contexto.configuracion().aviso_de_version,
+        crate::VERSION,
+        aviso_de_version::consulta_real,
+        registrar,
+    )
+}
+
 impl Aplicacion {
     /// Crea la aplicación y lanza los trabajos de arranque que pida
     /// `arranque`.
     pub fn nueva(contexto: Result<Contexto, Error>, arranque: Arranque) -> Self {
-        let (emisor, receptor) = channel();
-        let mut aplicacion = Self {
-            contexto: None,
-            fase: Fase::Principal,
-            dialogos_nativos: arranque.dialogos_nativos,
-            registro_preparacion: Registro::default(),
-            registro_descarga: Registro::default(),
-            url: String::new(),
-            carpeta_destino: String::new(),
-            formato: EleccionFormato::Video,
-            consulta: EstadoConsulta::Ninguna,
-            url_consultada: String::new(),
-            resolucion: None,
-            altura_maxima: None,
-            descarga: DescargaEnCurso::default(),
-            comprobando: false,
-            resultado_comprobacion: Vec::new(),
-            versiones: Vec::new(),
-            en_curso: Vec::new(),
-            historial: Vec::new(),
-            version_nueva: None,
-            canal_version: None,
-            emisor,
-            receptor,
-        };
+        let servicio = contexto.map(|c| -> Servicio { Arc::new(c) });
+        Self::con_servicio(servicio, arranque)
+    }
+
+    /// Como [`Aplicacion::nueva`], con cualquier servicio (las pruebas usan
+    /// uno simulado).
+    pub fn con_servicio(contexto: Result<Servicio, Error>, arranque: Arranque) -> Self {
+        let mut aplicacion = Self::sin_servicio(arranque.dialogos_nativos);
         let contexto = match contexto {
-            Ok(c) => Arc::new(c),
+            Ok(c) => c,
             Err(e) => {
                 aplicacion.fase = Fase::ErrorFatal(e.to_string());
                 return aplicacion;
             }
         };
-        aplicacion.carpeta_destino = contexto
-            .carpeta_destino_inicial()
-            .to_string_lossy()
-            .to_string();
-        aplicacion.versiones = contexto.versiones();
-        aplicacion.historial = contexto.historial();
-        if let Some(aviso) = contexto.aviso_historial() {
-            aplicacion.registro_descarga.anotar(aviso.to_string());
-        }
-        // En los dos registros: el de preparación es el que se ve mientras
-        // se instalan los componentes o si la preparación falla.
-        for aviso in contexto.avisos_de_configuracion() {
-            aplicacion.registro_preparacion.anotar(aviso.to_string());
-            aplicacion.registro_descarga.anotar(aviso.to_string());
-        }
+        aplicacion.mostrar_estado_inicial(contexto.as_ref());
         if arranque.aviso_de_version {
-            let carpeta_registro = contexto.carpetas().registro().to_path_buf();
-            let registrar: aviso_de_version::Registro = Arc::new(move |fallo| {
-                registro::anotar_aviso(&carpeta_registro, ORIGEN_AVISO_VERSION, fallo);
-            });
-            aplicacion.canal_version = aviso_de_version::arrancar(
-                &contexto.configuracion().aviso_de_version,
-                crate::VERSION,
-                aviso_de_version::consulta_real,
-                registrar,
-            );
+            aplicacion.canal_version = arrancar_aviso_de_version(contexto.as_ref());
         }
         let faltan = contexto.faltan_componentes();
         aplicacion.contexto = Some(contexto);
@@ -326,9 +258,50 @@ impl Aplicacion {
                     .registro_preparacion
                     .anotar(textos::COMPROBANDO_DEPENDENCIAS.to_string());
             }
-            aplicacion.lanzar_comprobacion(false);
+            aplicacion.lanzar_comprobacion(ModoDeComprobacion::Automatica);
         }
         aplicacion
+    }
+
+    /// La ventana sin servicio todavía, en la pantalla principal.
+    fn sin_servicio(dialogos_nativos: bool) -> Self {
+        let (emisor, receptor) = channel();
+        Self {
+            contexto: None,
+            fase: Fase::Principal,
+            dialogos_nativos,
+            registro_preparacion: Registro::default(),
+            registro_descarga: Registro::default(),
+            formulario: Formulario::default(),
+            descarga: DescargaEnCurso::default(),
+            control_consulta: None,
+            componentes: PanelComponentes::default(),
+            historial: Vec::new(),
+            version_nueva: None,
+            canal_version: None,
+            emisor,
+            receptor,
+        }
+    }
+
+    /// Muestra lo que el servicio ya sabe al arrancar: la carpeta de
+    /// destino propuesta, las versiones, el historial y sus avisos.
+    fn mostrar_estado_inicial(&mut self, contexto: &(dyn ServicioDeLaInterfaz + Send + Sync)) {
+        self.formulario.carpeta_destino = contexto
+            .carpeta_destino_inicial()
+            .to_string_lossy()
+            .to_string();
+        self.componentes.versiones = contexto.versiones();
+        self.historial = contexto.historial();
+        if let Some(aviso) = contexto.aviso_historial() {
+            self.registro_descarga.anotar(aviso.to_string());
+        }
+        // En los dos registros: el de preparación es el que se ve mientras
+        // se instalan los componentes o si la preparación falla.
+        for aviso in contexto.avisos_de_configuracion() {
+            self.registro_preparacion.anotar(aviso.to_string());
+            self.registro_descarga.anotar(aviso.to_string());
+        }
     }
 
     /// El registro que se ve ahora: el de preparación mientras se preparan
@@ -344,41 +317,21 @@ impl Aplicacion {
     /// Anota un hito de la comprobación en el progreso y en el estado del
     /// componente.
     fn atender_evento(&mut self, evento: &EventoPreparacion) {
-        let linea = textos::describir_evento(evento);
-        let componente = evento.componente();
-        self.en_curso.retain(|(c, _)| *c != componente);
-        if let EventoPreparacion::Instalado(_) = evento {
-            if let Some(contexto) = &self.contexto {
-                self.versiones = contexto.versiones();
-            }
-        } else {
-            self.en_curso.push((componente, linea.clone()));
-        }
+        let linea = self.componentes.atender_evento(evento);
         self.registro_visible().anotar(linea);
     }
 
     /// Una línea por componente: lo que se está haciendo con él o, si no se
     /// está haciendo nada, su versión instalada.
     pub fn lineas_de_componentes(&self) -> Vec<String> {
-        self.versiones
-            .iter()
-            .map(|v| {
-                self.en_curso
-                    .iter()
-                    .find(|(c, _)| *c == v.componente)
-                    .map_or_else(
-                        || textos::describir_version(v),
-                        |(_, linea)| linea.trim().to_string(),
-                    )
-            })
-            .collect()
+        self.componentes.lineas()
     }
 
     /// Indica si hay trabajos de fondo cuyo resultado aún no se ve.
     pub fn trabajando(&self) -> bool {
         self.fase == Fase::Preparando
-            || self.comprobando
-            || self.consulta == EstadoConsulta::Consultando
+            || self.componentes.comprobando
+            || self.formulario.consulta == EstadoConsulta::Consultando
             || self.descargando()
     }
 
@@ -393,37 +346,43 @@ impl Aplicacion {
 
     /// URL escrita.
     pub fn url(&self) -> &str {
-        &self.url
+        &self.formulario.url
     }
 
     /// Carpeta de destino escrita (aún sin validar).
     pub fn carpeta_destino(&self) -> &str {
-        &self.carpeta_destino
+        &self.formulario.carpeta_destino
+    }
+
+    /// Propone `carpeta` como destino en lugar de la del servicio (la
+    /// inspección la deja dentro de su carpeta autorizada).
+    pub fn proponer_carpeta_destino(&mut self, carpeta: &Path) {
+        self.formulario.carpeta_destino = carpeta.to_string_lossy().to_string();
     }
 
     /// Formato elegido.
     pub fn formato(&self) -> EleccionFormato {
-        self.formato
+        self.formulario.formato
     }
 
     /// Elige el formato, como los botones de opción de la interfaz.
     pub fn elegir_formato(&mut self, formato: EleccionFormato) {
-        self.formato = formato;
+        self.formulario.formato = formato;
     }
 
     /// Lo que se sabe de la URL consultada.
     pub fn consulta(&self) -> &EstadoConsulta {
-        &self.consulta
+        &self.formulario.consulta
     }
 
     /// Resolución exacta elegida para un vídeo; `None` es «Mejor».
     pub fn resolucion(&self) -> Option<Resolucion> {
-        self.resolucion
+        self.formulario.resolucion
     }
 
     /// Altura máxima elegida para una lista; `None` es «Mejor».
     pub fn altura_maxima(&self) -> Option<u32> {
-        self.altura_maxima
+        self.formulario.altura_maxima
     }
 
     /// Estado de la descarga.
@@ -433,12 +392,12 @@ impl Aplicacion {
 
     /// Hay una comprobación de componentes en curso.
     pub fn comprobando(&self) -> bool {
-        self.comprobando
+        self.componentes.comprobando
     }
 
     /// Versiones instaladas de los componentes.
     pub fn versiones(&self) -> &[VersionInstalada] {
-        &self.versiones
+        &self.componentes.versiones
     }
 
     /// Entradas del historial.
@@ -452,32 +411,25 @@ impl Aplicacion {
     }
 
     /// Comprueba (o fuerza) las actualizaciones en un hilo de trabajo.
-    fn lanzar_comprobacion(&mut self, forzar: bool) {
+    fn lanzar_comprobacion(&mut self, modo: ModoDeComprobacion) {
         let Some(contexto) = self.contexto.clone() else {
             return;
         };
-        self.comprobando = true;
+        self.componentes.empezar_comprobacion();
         let emisor = self.emisor.clone();
         thread::spawn(move || {
             let emisor_eventos = emisor.clone();
-            let resultado = contexto.comprobar_actualizaciones(forzar, &mut |evento| {
+            let para_versiones = Arc::clone(&contexto);
+            let resultado = contexto.comprobar_actualizaciones(modo, &mut |evento| {
+                let instalado = matches!(evento, EventoPreparacion::Instalado(_));
                 let _ = emisor_eventos.send(Mensaje::Evento(evento));
+                if instalado {
+                    let _ = emisor_eventos.send(Mensaje::Versiones(para_versiones.versiones()));
+                }
             });
-            let mensaje = match resultado {
-                Ok(resultados) => Mensaje::ComprobacionTerminada {
-                    resumen: resultados
-                        .iter()
-                        .map(|(c, r)| textos::describir_comprobacion(*c, r))
-                        .collect(),
-                    fatal: None,
-                },
-                Err(e) => Mensaje::ComprobacionTerminada {
-                    resumen: vec![e.to_string()],
-                    fatal: Some(e.to_string()),
-                },
-            };
             // Si la interfaz ya se cerró, no hay a quién avisar.
-            let _ = emisor.send(mensaje);
+            let _ = emisor.send(Mensaje::Versiones(contexto.versiones()));
+            let _ = emisor.send(Mensaje::ComprobacionTerminada(resultado));
         });
     }
 
@@ -486,19 +438,20 @@ impl Aplicacion {
         let Some(contexto) = self.contexto.clone() else {
             return;
         };
-        let url = match UrlVideo::nueva(&self.url) {
-            Ok(url) => url,
-            Err(e) => {
-                self.consulta = EstadoConsulta::Fallida(e.to_string());
-                return;
-            }
+        // El resultado y el progreso de la descarga anterior ya no son de
+        // esta dirección. Una descarga en curso no se toca, ni los avisos de
+        // antes de la primera descarga.
+        if self.descarga.olvidar_el_final() {
+            self.registro_descarga.vaciar();
+        }
+        let Some(url) = self.formulario.empezar_consulta() else {
+            return;
         };
-        self.consulta = EstadoConsulta::Consultando;
-        self.url_consultada = url.como_texto().to_string();
-        self.resolucion = None;
+        let control = ControlProceso::nuevo();
+        self.control_consulta = Some(Arc::clone(&control));
         let emisor = self.emisor.clone();
         thread::spawn(move || {
-            let resultado = contexto.consultar(&url).map_err(|e| e.to_string());
+            let resultado = contexto.consultar(&url, &control);
             let _ = emisor.send(Mensaje::ConsultaTerminada {
                 url: url.como_texto().to_string(),
                 resultado,
@@ -523,59 +476,15 @@ impl Aplicacion {
         match mensaje {
             Mensaje::Linea(linea) => self.registro_visible().anotar(linea),
             Mensaje::Evento(evento) => self.atender_evento(&evento),
-            Mensaje::ComprobacionTerminada { resumen, fatal } => {
-                self.comprobando = false;
-                self.en_curso.clear();
-                // El progreso termina con el resultado de cada componente,
-                // no con lo último que se estaba haciendo.
-                for linea in &resumen {
-                    self.registro_visible().anotar(linea.clone());
-                }
-                self.resultado_comprobacion = resumen;
-                if let Some(contexto) = &self.contexto {
-                    self.versiones = contexto.versiones();
-                }
-                if self.fase == Fase::Preparando {
-                    self.fase = match fatal {
-                        Some(e) => Fase::ErrorFatal(e),
-                        None => {
-                            self.registro_preparacion
-                                .anotar(textos::TODO_LISTO.to_string());
-                            Fase::Principal
-                        }
-                    };
-                }
+            Mensaje::Versiones(versiones) => self.componentes.poner_versiones(versiones),
+            Mensaje::ComprobacionTerminada(resultado) => self.terminar_comprobacion(resultado),
+            Mensaje::ConsultaTerminada { url, resultado } => {
+                self.terminar_consulta(&url, resultado)
             }
-            Mensaje::ConsultaTerminada { url, resultado } if url == self.url_consultada => {
-                self.consulta = match resultado {
-                    Ok(InfoConsulta::Video {
-                        titulo,
-                        resoluciones,
-                    }) => EstadoConsulta::Video {
-                        titulo,
-                        resoluciones,
-                    },
-                    Ok(InfoConsulta::Lista { titulo, entradas }) => EstadoConsulta::Lista {
-                        titulo,
-                        entradas: entradas.into_iter().map(|e| (e, true)).collect(),
-                    },
-                    Err(e) => EstadoConsulta::Fallida(e),
-                };
-            }
-            // Respuesta de una URL anterior: ya no interesa.
-            Mensaje::ConsultaTerminada { .. } => {}
             Mensaje::ProgresoLista { actual } => {
                 self.descarga.avanzar(actual);
             }
-            Mensaje::DescargaTerminada(fin) => {
-                let linea = match &fin {
-                    FinDescarga::Completada => textos::DESCARGA_COMPLETADA.to_string(),
-                    FinDescarga::Cancelada => textos::DESCARGA_CANCELADA.to_string(),
-                    FinDescarga::Fallida(e) => e.clone(),
-                };
-                self.registro_descarga.anotar(linea);
-                self.descarga.terminar(fin);
-            }
+            Mensaje::DescargaTerminada(fin) => self.terminar_descarga(fin),
             Mensaje::HistorialCambiado => {
                 if let Some(contexto) = &self.contexto {
                     self.historial = contexto.historial();
@@ -584,46 +493,56 @@ impl Aplicacion {
         }
     }
 
-    /// Calidad pedida para un vídeo suelto.
-    fn calidad_video(&self) -> Calidad {
-        let consultada = self.url.trim() == self.url_consultada;
-        match (consultada, self.resolucion) {
-            (true, Some(r)) => Calidad::Exacta(r),
-            _ => Calidad::Mejor,
+    /// Muestra el resultado de la comprobación de componentes y, si se
+    /// estaban preparando, pasa a la pantalla principal o al error fatal.
+    fn terminar_comprobacion(
+        &mut self,
+        resultado: Resultado<Vec<(Componente, ResultadoComprobacion)>>,
+    ) {
+        let (resumen, fatal) = match resultado {
+            Ok(resultados) => (self.componentes.describir_resultados(&resultados), None),
+            Err(e) => (vec![e.to_string()], Some(e.to_string())),
+        };
+        // El progreso termina con el resultado de cada componente, no con lo
+        // último que se estaba haciendo.
+        for linea in &resumen {
+            self.registro_visible().anotar(linea.clone());
+        }
+        self.componentes.terminar_comprobacion(resumen);
+        if self.fase == Fase::Preparando {
+            self.fase = match fatal {
+                Some(e) => Fase::ErrorFatal(e),
+                None => {
+                    self.registro_preparacion
+                        .anotar(textos::TODO_LISTO.to_string());
+                    Fase::Principal
+                }
+            };
         }
     }
 
-    /// Los trabajos de descarga: los vídeos marcados de la lista consultada
-    /// o la URL escrita.
-    fn trabajos_de_descarga(&self) -> Result<Vec<Trabajo>, Error> {
-        let audio = self.formato == EleccionFormato::Audio;
-        if let (EstadoConsulta::Lista { entradas, .. }, true) =
-            (&self.consulta, self.url.trim() == self.url_consultada)
-        {
-            let formato = if audio {
-                Formato::Audio
-            } else {
-                Formato::Video(self.altura_maxima.map_or(Calidad::Mejor, Calidad::Maxima))
-            };
-            return Ok(entradas
-                .iter()
-                .filter(|(_, marcada)| *marcada)
-                .map(|(e, _)| (e.url.clone(), e.titulo.clone(), formato))
-                .collect());
+    /// Recibe el resultado de la consulta de `url`.
+    fn terminar_consulta(&mut self, url: &str, resultado: Resultado<InfoConsulta>) {
+        if url == self.formulario.url_consultada {
+            self.control_consulta = None;
         }
-        let url = UrlVideo::nueva(&self.url)?;
-        // El título consultado solo vale si la URL es la que se consultó; si
-        // se cambió después, el historial guarda la URL escrita.
-        let titulo = match (&self.consulta, url.como_texto() == self.url_consultada) {
-            (EstadoConsulta::Video { titulo, .. }, true) => titulo.clone(),
-            _ => url.como_texto().to_string(),
+        let resultado = resultado.map_err(|e| match e {
+            Error::Cancelada => textos::CONSULTA_CANCELADA.to_string(),
+            e => e.to_string(),
+        });
+        self.formulario.recibir_consulta(url, resultado);
+    }
+
+    /// Anota cómo acabó la descarga y deja la ventana lista para otra.
+    fn terminar_descarga(&mut self, fin: FinDescarga) {
+        let linea = match &fin {
+            FinDescarga::Completada => textos::DESCARGA_COMPLETADA.to_string(),
+            FinDescarga::YaDescargada => textos::DESCARGA_YA_EXISTIA.to_string(),
+            FinDescarga::Cancelada => textos::DESCARGA_CANCELADA.to_string(),
+            FinDescarga::Fallida(motivo) => textos::describir_fallo(motivo),
         };
-        let formato = if audio {
-            Formato::Audio
-        } else {
-            Formato::Video(self.calidad_video())
-        };
-        Ok(vec![(url, titulo, formato)])
+        self.registro_descarga.anotar(linea);
+        self.descarga.terminar(fin);
     }
 
     /// Lanza la descarga de los trabajos en orden en un hilo de trabajo.
@@ -641,7 +560,8 @@ impl Aplicacion {
                 trabajos,
                 control,
             } = preparada;
-            let estado = descargar_en_orden(&contexto, &trabajos, &carpeta, &control, &emisor);
+            let estado =
+                descargar_en_orden(contexto.as_ref(), &trabajos, &carpeta, &control, &emisor);
             let _ = emisor.send(Mensaje::DescargaTerminada(estado));
         });
     }
@@ -655,8 +575,8 @@ impl Aplicacion {
             return None;
         }
         self.registro_descarga.vaciar();
-        let preparado = CarpetaDestino::nueva(&self.carpeta_destino)
-            .and_then(|carpeta| Ok((carpeta, self.trabajos_de_descarga()?)));
+        let preparado = CarpetaDestino::nueva(&self.formulario.carpeta_destino)
+            .and_then(|carpeta| Ok((carpeta, self.formulario.trabajos()?)));
         let preparado = match preparado {
             Ok((carpeta, trabajos)) => self
                 .descarga
@@ -667,7 +587,7 @@ impl Aplicacion {
         let (carpeta, trabajos, control) = match preparado {
             Ok(listo) => listo,
             Err(e) => {
-                self.descarga.rechazar(textos::estado_error(&e));
+                self.descarga.rechazar(e);
                 return None;
             }
         };
@@ -681,468 +601,65 @@ impl Aplicacion {
         })
     }
 
+    /// Detiene la consulta en curso (el botón Cancelar consulta).
+    fn cancelar_consulta(&mut self) {
+        if let Some(control) = self.control_consulta.clone() {
+            self.detener_en_segundo_plano(control);
+        }
+    }
+
+    /// El botón Detener: el estado pasa a «Deteniendo» al momento y el
+    /// proceso se detiene en un hilo de trabajo (en Windows, `taskkill`
+    /// tarda).
     fn detener(&mut self) {
-        if let Err(e) = self.descarga.detener() {
-            self.registro_descarga.anotar(e.to_string());
-            if let Some(contexto) = &self.contexto {
-                registro::anotar(contexto.carpetas().registro(), ORIGEN_INTERFAZ, &e);
-            }
+        if let Some(control) = self.descarga.pedir_detener() {
+            self.detener_en_segundo_plano(control);
         }
     }
 
-    /// Dibuja un fotograma completo. Es la misma función para la ventana y
-    /// para la inspección.
-    pub fn dibujar(&mut self, ui: &mut egui::Ui) {
-        self.procesar_mensajes();
-        if self.trabajando() || self.canal_version.is_some() {
-            // Los hilos de trabajo no despiertan a egui: se repinta mientras
-            // haya trabajo para mostrar su progreso.
-            ui.ctx().request_repaint();
-        }
-        match self.fase.clone() {
-            Fase::Preparando => self.pantalla_preparacion(ui),
-            Fase::ErrorFatal(error) => self.pantalla_error(ui, &error),
-            Fase::Principal => self.pantalla_principal(ui),
-        }
-    }
-
-    fn pantalla_preparacion(&self, ui: &mut egui::Ui) {
-        egui::CentralPanel::default().show(ui, |ui| {
-            ui.heading(textos::TITULO);
-            ui.separator();
-            ui.add_space(SEPARACION);
-            ui.label(textos::PREPARANDO);
-            ui.add_space(SEPARACION);
-            self.registro_preparacion
-                .mostrar(ui, ALTURA_REGISTRO_PREPARACION, "preparacion");
-        });
-    }
-
-    fn pantalla_error(&self, ui: &mut egui::Ui, error: &str) {
-        egui::CentralPanel::default().show(ui, |ui| {
-            ui.heading(textos::TITULO_ERROR);
-            ui.separator();
-            ui.add_space(SEPARACION);
-            ui.add(egui::Label::new(egui::RichText::new(error).color(egui::Color32::RED)).wrap());
-            ui.add_space(SEPARACION);
-            ui.label(textos::CONSEJO_ERROR);
-            ui.add_space(SEPARACION);
-            self.registro_preparacion
-                .mostrar(ui, ALTURA_REGISTRO_PREPARACION, "preparacion");
-        });
-    }
-
-    fn pantalla_principal(&mut self, ui: &mut egui::Ui) {
-        egui::CentralPanel::default().show(ui, |ui| {
-            egui::ScrollArea::vertical()
-                .id_salt("principal")
-                .show(ui, |ui| {
-                    self.cabecera(ui);
-                    self.campo_url(ui);
-                    self.campo_carpeta(ui);
-                    self.campo_formato(ui);
-                    ui.add_space(SEPARACION_GRANDE);
-                    ui.separator();
-                    ui.add_space(SEPARACION);
-                    self.botones_y_estado(ui);
-                    if !self.registro_descarga.lineas().is_empty() {
-                        ui.add_space(SEPARACION);
-                        ui.label(textos::ETIQUETA_PROGRESO);
-                        self.registro_descarga
-                            .mostrar(ui, ALTURA_REGISTRO_DESCARGA, "descarga");
-                    }
-                    ui.add_space(SEPARACION);
-                    self.apartado_componentes(ui);
-                    self.apartado_historial(ui);
-                });
-        });
-    }
-
-    fn cabecera(&self, ui: &mut egui::Ui) {
-        ui.heading(textos::TITULO);
-        ui.label(textos::SUBTITULO);
-        if let Some(aviso) = &self.version_nueva {
-            ui.horizontal(|ui| {
-                ui.label(textos::version_nueva(&aviso.version));
-                // El enlace solo se abre si el usuario lo pulsa.
-                ui.hyperlink_to(textos::VER_VERSION_NUEVA, &aviso.enlace);
-            });
-        }
-        ui.separator();
-        ui.add_space(SEPARACION);
-    }
-
-    fn campo_url(&mut self, ui: &mut egui::Ui) {
-        let etiqueta = ui.label(textos::ETIQUETA_URL);
-        let mut consultar = false;
-        ui.horizontal(|ui| {
-            let campo = ui
-                .add(
-                    egui::TextEdit::singleline(&mut self.url)
-                        .desired_width(ui.available_width() - ANCHURA_BOTON_LATERAL)
-                        .hint_text(textos::EJEMPLO_URL),
-                )
-                .labelled_by(etiqueta.id);
-            let confirmado = campo.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            let libre = self.consulta != EstadoConsulta::Consultando;
-            let boton = ui.add_enabled(
-                libre && !self.url.trim().is_empty(),
-                egui::Button::new(textos::BOTON_CONSULTAR),
-            );
-            consultar = libre && (boton.clicked() || confirmado);
-        });
-        if consultar {
-            self.lanzar_consulta();
-        }
-        ui.add_space(SEPARACION);
-    }
-
-    fn campo_carpeta(&mut self, ui: &mut egui::Ui) {
-        let etiqueta = ui.label(textos::ETIQUETA_CARPETA);
-        ui.horizontal(|ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut self.carpeta_destino)
-                    .desired_width(ui.available_width() - ANCHURA_BOTON_LATERAL),
-            )
-            .labelled_by(etiqueta.id);
-            if ui.button(textos::BOTON_EXPLORAR).clicked() && self.dialogos_nativos {
-                if let Some(carpeta) = FileDialog::new()
-                    .set_directory(&self.carpeta_destino)
-                    .pick_folder()
-                {
-                    self.carpeta_destino = carpeta.to_string_lossy().to_string();
+    /// Detiene `control` en un hilo de trabajo; si falla, lo anota en el
+    /// registro de errores y lo muestra en el progreso.
+    fn detener_en_segundo_plano(&self, control: Arc<ControlProceso>) {
+        let emisor = self.emisor.clone();
+        let registro = self
+            .contexto
+            .as_ref()
+            .map(|c| c.registro_de_errores().clone());
+        thread::spawn(move || {
+            if let Err(e) = control.detener() {
+                if let Some(registro) = &registro {
+                    registro.anotar(ORIGEN_INTERFAZ, &e);
                 }
-            }
-        });
-        ui.add_space(SEPARACION);
-    }
-
-    fn campo_formato(&mut self, ui: &mut egui::Ui) {
-        ui.label(textos::ETIQUETA_FORMATO);
-        ui.horizontal(|ui| {
-            ui.radio_value(
-                &mut self.formato,
-                EleccionFormato::Video,
-                textos::OPCION_VIDEO,
-            );
-            ui.radio_value(
-                &mut self.formato,
-                EleccionFormato::Audio,
-                textos::OPCION_AUDIO,
-            );
-        });
-        ui.add_space(SEPARACION_PEQUENA);
-        let vigente = self.url.trim() == self.url_consultada;
-        match &self.consulta {
-            EstadoConsulta::Consultando => {
-                ui.label(textos::CONSULTANDO);
-            }
-            EstadoConsulta::Fallida(e) => {
-                ui.add(egui::Label::new(egui::RichText::new(e).color(egui::Color32::RED)).wrap());
-            }
-            EstadoConsulta::Lista { .. } if vigente => self.selector_lista(ui),
-            EstadoConsulta::Video { .. } if vigente => self.selector_video(ui),
-            _ => {
-                if self.formato == EleccionFormato::Video {
-                    ui.label(textos::SIN_CONSULTAR);
-                }
-            }
-        }
-    }
-
-    fn selector_video(&mut self, ui: &mut egui::Ui) {
-        let EstadoConsulta::Video {
-            titulo,
-            resoluciones,
-        } = &self.consulta
-        else {
-            return;
-        };
-        ui.label(titulo.as_str());
-        if self.formato != EleccionFormato::Video {
-            return;
-        }
-        let resoluciones = resoluciones.clone();
-        let texto_elegido = self
-            .resolucion
-            .map_or(textos::CALIDAD_MEJOR.to_string(), |r| {
-                textos::describir_resolucion(&r)
-            });
-        egui::ComboBox::from_label(textos::ETIQUETA_RESOLUCION)
-            .selected_text(texto_elegido)
-            .show_ui(ui, |ui| {
-                ui.selectable_value(&mut self.resolucion, None, textos::CALIDAD_MEJOR);
-                for r in resoluciones {
-                    ui.selectable_value(
-                        &mut self.resolucion,
-                        Some(r),
-                        textos::describir_resolucion(&r),
-                    );
-                }
-            });
-    }
-
-    fn selector_lista(&mut self, ui: &mut egui::Ui) {
-        let EstadoConsulta::Lista { titulo, entradas } = &mut self.consulta else {
-            return;
-        };
-        ui.label(textos::titulo_lista(titulo, entradas.len()));
-        ui.horizontal(|ui| {
-            if ui.button(textos::MARCAR_TODOS).clicked() {
-                entradas.iter_mut().for_each(|(_, m)| *m = true);
-            }
-            if ui.button(textos::DESMARCAR_TODOS).clicked() {
-                entradas.iter_mut().for_each(|(_, m)| *m = false);
-            }
-        });
-        egui::ScrollArea::vertical()
-            .id_salt("lista")
-            .max_height(ALTURA_LISTA_VIDEOS)
-            .show(ui, |ui| {
-                for (entrada, marcada) in entradas.iter_mut() {
-                    ui.checkbox(marcada, entrada.titulo.as_str());
-                }
-            });
-        if self.formato != EleccionFormato::Video {
-            return;
-        }
-        let texto_elegido = self
-            .altura_maxima
-            .map_or(textos::CALIDAD_MEJOR.to_string(), textos::altura);
-        egui::ComboBox::from_label(textos::ETIQUETA_RESOLUCION_MAXIMA)
-            .selected_text(texto_elegido)
-            .show_ui(ui, |ui| {
-                ui.selectable_value(&mut self.altura_maxima, None, textos::CALIDAD_MEJOR);
-                for altura in ALTURAS_MAXIMAS_LISTA {
-                    ui.selectable_value(
-                        &mut self.altura_maxima,
-                        Some(altura),
-                        textos::altura(altura),
-                    );
-                }
-            });
-    }
-
-    fn botones_y_estado(&mut self, ui: &mut egui::Ui) {
-        let descargando = self.descargando();
-        let se_puede_detener = self.descarga.se_puede_detener();
-        let puede_descargar = !descargando
-            && self.fase == Fase::Principal
-            && self.consulta != EstadoConsulta::Consultando
-            && !self.url.trim().is_empty();
-        ui.horizontal(|ui| {
-            let etiqueta = if descargando {
-                textos::BOTON_DESCARGANDO
-            } else {
-                textos::BOTON_DESCARGAR
-            };
-            let boton = egui::Button::new(etiqueta).min_size(TAMANO_BOTON_PRINCIPAL.into());
-            if ui.add_enabled(puede_descargar, boton).clicked() {
-                self.iniciar_descarga();
-            }
-            let detener =
-                egui::Button::new(textos::BOTON_DETENER).min_size(TAMANO_BOTON_PRINCIPAL.into());
-            if ui.add_enabled(se_puede_detener, detener).clicked() {
-                self.detener();
-            }
-            ui.add_space(SEPARACION_GRANDE);
-            match self.descarga.estado() {
-                EstadoDescarga::Completado => {
-                    ui.colored_label(egui::Color32::GREEN, textos::ESTADO_COMPLETADO);
-                }
-                EstadoDescarga::Cancelada => {
-                    ui.colored_label(egui::Color32::YELLOW, textos::ESTADO_CANCELADA);
-                }
-                EstadoDescarga::Fallido(e) => {
-                    // En la fila de los botones: se recorta con «…» y el
-                    // texto entero está en el progreso y al pasar el ratón.
-                    ui.add(
-                        egui::Label::new(egui::RichText::new(e).color(egui::Color32::RED))
-                            .truncate(),
-                    )
-                    .on_hover_text(e);
-                }
-                EstadoDescarga::Descargando { actual, total } if *total > 1 => {
-                    ui.colored_label(
-                        egui::Color32::YELLOW,
-                        textos::progreso_descarga(*actual, *total),
-                    );
-                }
-                EstadoDescarga::Descargando { .. } => {
-                    ui.colored_label(egui::Color32::YELLOW, textos::ESTADO_EN_CURSO);
-                }
-                EstadoDescarga::Deteniendo { .. } => {
-                    ui.colored_label(egui::Color32::YELLOW, textos::ESTADO_DETENIENDO);
-                }
-                EstadoDescarga::Inactivo => {}
+                let _ = emisor.send(Mensaje::Linea(e.to_string()));
             }
         });
     }
 
-    fn apartado_componentes(&mut self, ui: &mut egui::Ui) {
-        let mut buscar = false;
-        egui::CollapsingHeader::new(textos::TITULO_COMPONENTES)
-            .default_open(true)
-            .show(ui, |ui| {
-                for linea in self.lineas_de_componentes() {
-                    ui.add(egui::Label::new(linea).wrap());
-                }
-                ui.add_space(SEPARACION_PEQUENA);
-                ui.label(textos::ETIQUETA_ULTIMA_COMPROBACION);
-                if self.comprobando {
-                    ui.label(textos::COMPROBANDO);
-                } else if self.resultado_comprobacion.is_empty() {
-                    ui.label(textos::SIN_COMPROBAR_EN_SESION);
-                } else {
-                    for linea in &self.resultado_comprobacion {
-                        ui.add(egui::Label::new(linea.as_str()).wrap());
-                    }
-                }
-                buscar = ui
-                    .add_enabled(
-                        !self.comprobando && !self.descargando(),
-                        egui::Button::new(textos::BOTON_BUSCAR_ACTUALIZACIONES),
-                    )
-                    .clicked();
-            });
-        if buscar {
-            self.lanzar_comprobacion(true);
-        }
-    }
-
-    fn apartado_historial(&mut self, ui: &mut egui::Ui) {
-        let mut abrir: Option<PathBuf> = None;
-        let mut borrar = false;
-        egui::CollapsingHeader::new(textos::TITULO_HISTORIAL)
-            .default_open(false)
-            .show(ui, |ui| {
-                if self.historial.is_empty() {
-                    ui.label(textos::HISTORIAL_VACIO);
-                    return;
-                }
-                egui::ScrollArea::vertical()
-                    .id_salt("historial")
-                    .max_height(ALTURA_HISTORIAL)
-                    .show(ui, |ui| {
-                        for (i, entrada) in self.historial.iter().enumerate().rev() {
-                            ui.push_id(i, |ui| {
-                                ui.horizontal(|ui| {
-                                    if ui.button(textos::BOTON_ABRIR_CARPETA).clicked() {
-                                        abrir = Some(entrada.carpeta.clone());
-                                    }
-                                    // Recortada con «…» al ancho que queda
-                                    // junto al botón; entera al pasar el ratón.
-                                    let linea = textos::linea_historial(entrada);
-                                    ui.add(egui::Label::new(linea.as_str()).truncate())
-                                        .on_hover_text(linea);
-                                });
-                            });
-                        }
-                    });
-                borrar = ui.button(textos::BOTON_BORRAR_HISTORIAL).clicked();
-            });
+    /// Abre `carpeta` en el explorador desde un hilo de trabajo.
+    fn abrir_carpeta(&self, carpeta: PathBuf) {
         let Some(contexto) = self.contexto.clone() else {
             return;
         };
-        if let Some(carpeta) = abrir {
+        let emisor = self.emisor.clone();
+        thread::spawn(move || {
             if let Err(e) = contexto.abrir_carpeta(&carpeta) {
-                self.registro_descarga.anotar(e.to_string());
+                let _ = emisor.send(Mensaje::Linea(e.to_string()));
             }
-        }
-        if borrar {
-            if let Err(e) = contexto.borrar_historial() {
-                self.registro_descarga.anotar(e.to_string());
-            }
-            self.historial = contexto.historial();
-        }
-    }
-}
-
-/// Un vídeo de la lista: URL, título y formato.
-type Trabajo = (UrlVideo, String, Formato);
-
-/// Lo que el hilo de trabajo necesita para descargar. `control` es el que
-/// guarda la descarga en curso, para que Detener llegue al proceso.
-struct DescargaPreparada {
-    contexto: Arc<Contexto>,
-    carpeta: CarpetaDestino,
-    trabajos: Vec<Trabajo>,
-    control: Arc<ControlProceso>,
-}
-
-/// Descarga los trabajos en orden con `control` (ver
-/// [`lista_descargas::recorrer_con_control`]) y devuelve el estado final.
-fn descargar_en_orden(
-    contexto: &Contexto,
-    trabajos: &[Trabajo],
-    carpeta: &CarpetaDestino,
-    control: &ControlProceso,
-    emisor: &Sender<Mensaje>,
-) -> FinDescarga {
-    let mut puerto = PuertoInterfaz {
-        contexto,
-        carpeta,
-        emisor,
-    };
-    lista_descargas::recorrer_con_control(trabajos, control, &mut puerto)
-}
-
-/// Entrada y salida de la lista: yt-dlp a través del servicio, el
-/// historial y los avisos a la interfaz.
-struct PuertoInterfaz<'a> {
-    contexto: &'a Contexto,
-    carpeta: &'a CarpetaDestino,
-    emisor: &'a Sender<Mensaje>,
-}
-
-impl PuertoDescarga<Trabajo, ControlProceso> for PuertoInterfaz<'_> {
-    fn empezar(&mut self, posicion: usize, total: usize, (_, titulo, _): &Trabajo) {
-        let _ = self
-            .emisor
-            .send(Mensaje::ProgresoLista { actual: posicion });
-        if total > 1 {
-            let _ = self.emisor.send(Mensaje::Linea(textos::progreso_lista(
-                posicion, total, titulo,
-            )));
-        }
-    }
-
-    fn descargar(
-        &mut self,
-        (url, _, formato): &Trabajo,
-        control: &ControlProceso,
-    ) -> Resultado<Vec<PathBuf>> {
-        let peticion = PeticionDescarga {
-            url: url.clone(),
-            carpeta_destino: self.carpeta.clone(),
-            formato: *formato,
-        };
-        let emisor_lineas = self.emisor.clone();
-        let receptor: ReceptorLineas = Arc::new(move |linea: LineaSalida| {
-            let _ = emisor_lineas.send(Mensaje::Linea(textos::describir_linea(&linea)));
         });
-        self.contexto.descargar(&peticion, receptor, control)
     }
 
-    fn anotar(
-        &mut self,
-        (url, titulo, formato): &Trabajo,
-        archivos: Vec<PathBuf>,
-        resultado: ResultadoDescarga,
-    ) {
-        let entrada = EntradaHistorial {
-            fecha: segundos_unix_ahora(),
-            titulo: titulo.clone(),
-            url: url.como_texto().to_string(),
-            formato: textos::describir_formato(formato),
-            carpeta: self.carpeta.ruta().to_path_buf(),
-            archivos,
-            resultado,
+    /// Borra el historial desde un hilo de trabajo y avisa de que cambió.
+    fn borrar_historial(&self) {
+        let Some(contexto) = self.contexto.clone() else {
+            return;
         };
-        // Si el historial no se puede guardar, el servicio ya lo anotó en el
-        // registro; la descarga sigue siendo válida.
-        let _ = self.contexto.anotar_historial(entrada);
-        let _ = self.emisor.send(Mensaje::HistorialCambiado);
+        let emisor = self.emisor.clone();
+        thread::spawn(move || {
+            if let Err(e) = contexto.borrar_historial() {
+                let _ = emisor.send(Mensaje::Linea(e.to_string()));
+            }
+            let _ = emisor.send(Mensaje::HistorialCambiado);
+        });
     }
 }
 
@@ -1151,6 +668,13 @@ impl eframe::App for Aplicacion {
         self.dibujar(ui);
     }
 }
+
+mod colores;
+mod componentes;
+mod formulario;
+mod puerto;
+mod registro_visible;
+mod vistas;
 
 #[cfg(test)]
 mod pruebas;

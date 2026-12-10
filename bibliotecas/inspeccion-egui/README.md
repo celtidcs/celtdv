@@ -185,6 +185,8 @@ GPL-3.0 o posterior, como el programa en que nació. El texto íntegro está en 
 
 Historial de cambios
 
+Versión 0.1.2, del 9 de diciembre de 2026. Compatible con la 0.1.1: no cambia ninguna función ni el protocolo. El Cargo.lock de la biblioteca fija serde, serde_core y serde_derive en la 1.0.230, porque la 1.0.229 de los tres paquetes se retiró de crates.io.
+
 Versión 0.1.1, del 7 de diciembre de 2026. Compatible con la 0.1.0: no cambia ninguna función ni el protocolo. Los ejemplos con que se prueba la búsqueda de datos privados son ahora una dirección web y una ruta de configuración genéricas, que no citan ninguna herramienta concreta. El Cargo.lock de la biblioteca fija serde_json en la 1.0.157, que corrige los avisos de seguridad RUSTSEC-2026-0649 y RUSTSEC-2026-0650.
 
 Versión 0.1.0, del 30 de noviembre de 2026. Primera versión, separada del programa en que nació. Sesión sin ventana sobre cualquier aplicación de egui, protocolo JSON por líneas, descripción de la pantalla por accesibilidad y textos pintados, destinos que un panel con desplazamiento deja fuera de la vista, capturas en PNG por software y carpeta confinada para los archivos. Cada aplicación puede fijar cuánto se espera a sus trabajos de fondo.

@@ -17,7 +17,6 @@ celtdv = { path = ".." }
 serde = { version = "1", features = ["derive"] }
 toml = "0.8"
 serde_json = "1"
-sha2 = "0.10"
 # Paquete de Windows (zip) y de Linux (tar.gz).
 zip = { version = "9", default-features = false, features = ["deflate"] }
 tar = { version = "0.4", default-features = false }

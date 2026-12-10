@@ -21,9 +21,9 @@ Compilar y comprobar
 
 Para compilar el programa en modo de publicación, ejecuta cargo build --release. El ejecutable queda en la carpeta target/release.
 
-Las cuatro comprobaciones que tiene que superar cualquier versión se ejecutan así. Las pruebas, con cargo test -p celtdv -p xtask. El linter, con cargo clippy -p celtdv -p xtask --all-targets -- -D warnings, que trata cualquier aviso como un error. El formato, con cargo fmt -p celtdv -p xtask --check, que no debe mostrar ninguna diferencia. Y la auditoría de dependencias, con cargo audit, que no debe encontrar ninguna vulnerabilidad; si no tienes cargo audit, se instala con cargo install cargo-audit.
+Las cuatro comprobaciones que tiene que superar cualquier versión se ejecutan así. Las pruebas, con cargo test -p celtdv -p xtask. El linter, con cargo clippy -p celtdv -p xtask --all-targets --all-features -- -D warnings, que trata cualquier aviso como un error. El formato, con cargo fmt -p celtdv -p xtask --check, que no debe mostrar ninguna diferencia. Y la auditoría de dependencias, con cargo audit, que no debe encontrar ninguna vulnerabilidad; si no tienes cargo audit, se instala con cargo install cargo-audit.
 
-Las pruebas con red, que descargan las herramientas y un vídeo de prueba en una carpeta temporal y lo borran todo al terminar, no se ejecutan por defecto. Se lanzan con cargo test --test integracion_red -- --ignored --nocapture --test-threads 1, y tardan unos minutos.
+Las pruebas con red, que descargan las herramientas y un vídeo de prueba en una carpeta temporal y lo borran todo al terminar, no se ejecutan por defecto. Se lanzan con cargo test --test integracion_red --features pruebas-de-red -- --ignored --nocapture --test-threads 1, y tardan unos minutos.
 
 Las dos bibliotecas de la carpeta bibliotecas se prueban con su propio Cargo.lock: copia cada una a una carpeta fuera del proyecto y ejecuta allí cargo test --locked.
 
@@ -42,4 +42,4 @@ Descomprime el paquete donde quieras y abre celtdv en Linux o celtdv.exe en Wind
 
 Comprobar que funciona
 
-Pega la dirección de un vídeo, pulsa Consultar formatos, elige la carpeta, el formato y la resolución, y pulsa Descargar. Si todo va bien, el estado acaba en Completado y el archivo aparece en la carpeta elegida y en el historial.
+Pega la dirección de un vídeo, pulsa Consultar formatos, elige la carpeta, el formato y la resolución, y pulsa Descargar. Si todo va bien, el estado acaba en Completada y el archivo aparece en la carpeta elegida y en el historial.

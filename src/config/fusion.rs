@@ -20,9 +20,10 @@ use std::fmt;
 
 use toml::{Table, Value};
 
-use super::{Configuracion, TEXTO_CONFIGURACION_POR_DEFECTO};
+use super::{Componentes, Configuracion, TEXTO_CONFIGURACION_POR_DEFECTO};
 use crate::aviso_de_version::PreferenciasDeVersion;
 use crate::errores::{Error, Resultado};
+use crate::plataforma::Componente;
 
 mod ilegibles;
 
@@ -52,11 +53,56 @@ pub enum TipoDeAviso {
     ClaveDesconocida,
     /// La clave falta; se usa su valor por defecto.
     ClaveQueFalta,
+    /// Donde va una sección hay un valor, o al revés; se usa el valor por
+    /// defecto.
+    SeccionYValorCambiados,
     /// El valor no es válido; se usa el valor por defecto.
     ValorNoValido {
         /// Explicación de por qué no es válido.
         detalle: String,
     },
+    /// La dirección de un componente no es del servidor oficial; se usa
+    /// igual, pero se avisa, porque la integridad de ffmpeg y deno depende
+    /// solo de la lista de huellas de ese mismo servidor.
+    OrigenNoOficial {
+        /// Servidor de la dirección.
+        servidor: String,
+    },
+}
+
+/// Servidor de donde se descargan los tres componentes en la configuración
+/// por defecto (`pagina_ultima` y `base_descargas` de
+/// `configuracion_por_defecto.toml`).
+pub const SERVIDOR_OFICIAL: &str = "github.com";
+
+/// Avisos de las direcciones de componentes que no son de
+/// [`SERVIDOR_OFICIAL`]. No bloquean: el origen es configurable a
+/// propósito. Lógica pura.
+pub fn avisos_de_origen(componentes: &Componentes) -> Vec<AvisoDeConfiguracion> {
+    let mut avisos = Vec::new();
+    for componente in Componente::TODOS {
+        let origen = componentes.de(componente);
+        for (campo, url) in [
+            ("pagina_ultima", origen.pagina_ultima.como_url()),
+            ("base_descargas", &origen.base_descargas),
+        ] {
+            let servidor = url.servidor();
+            if !servidor.eq_ignore_ascii_case(SERVIDOR_OFICIAL) {
+                avisos.push(AvisoDeConfiguracion {
+                    clave: [
+                        super::SECCION_COMPONENTES,
+                        componente.identificador(),
+                        campo,
+                    ]
+                    .join(SEPARADOR_DE_CLAVE),
+                    tipo: TipoDeAviso::OrigenNoOficial {
+                        servidor: servidor.to_string(),
+                    },
+                });
+            }
+        }
+    }
+    avisos
 }
 
 /// Un aviso de la lectura de la configuración: la clave a que se refiere
@@ -169,8 +215,10 @@ fn analizar_tabla(
     let mut resultado = por_defecto.clone();
     fusionar(&mut resultado, &usuario, &conocida, &[], &mut avisos);
     anotar_las_que_faltan(&por_defecto, &usuario, &[], &mut avisos);
+    let configuracion = convertir(resultado)?;
+    avisos.extend(avisos_de_origen(&configuracion.componentes));
     Ok(ConfiguracionLeida {
-        configuracion: convertir(resultado)?,
+        configuracion,
         avisos,
     })
 }
@@ -226,9 +274,7 @@ fn fusionar(
                 fusionar(resultado, suyas, conocidas, &tramo, avisos);
             }
             (Some(Value::Table(_)), _) | (Some(_), Value::Table(_)) => {
-                avisos.push(aviso(TipoDeAviso::ValorNoValido {
-                    detalle: crate::textos::SECCION_Y_VALOR_CAMBIADOS.to_string(),
-                }));
+                avisos.push(aviso(TipoDeAviso::SeccionYValorCambiados));
             }
             (Some(_), _) => {
                 let mut candidato = resultado.clone();
@@ -244,6 +290,15 @@ fn fusionar(
     }
 }
 
+/// Claves añadidas después de la 0.4.0. Un `celtdv.toml` anterior no las
+/// tiene y no es un error: si faltan, toman su valor por defecto sin aviso.
+const CLAVES_NUEVAS: [&str; 4] = [
+    "general.megabytes_maximos_del_registro",
+    "general.segundos_espera_total_lista",
+    "general.megabytes_maximos_por_binario",
+    "general.segundos_maximos_de_consulta",
+];
+
 /// Avisa de cada clave del texto por defecto que el usuario no escribió.
 /// Si falta una sección entera, avisa de la sección y no de sus claves.
 fn anotar_las_que_faltan(
@@ -255,10 +310,15 @@ fn anotar_las_que_faltan(
     for (clave, valor) in por_defecto {
         let tramo = con_tramo(ruta, clave);
         match (valor, usuario.get(clave)) {
-            (_, None) => avisos.push(AvisoDeConfiguracion {
-                clave: tramo.join(SEPARADOR_DE_CLAVE),
-                tipo: TipoDeAviso::ClaveQueFalta,
-            }),
+            (_, None) => {
+                let clave = tramo.join(SEPARADOR_DE_CLAVE);
+                if !CLAVES_NUEVAS.contains(&clave.as_str()) {
+                    avisos.push(AvisoDeConfiguracion {
+                        clave,
+                        tipo: TipoDeAviso::ClaveQueFalta,
+                    });
+                }
+            }
             (Value::Table(seccion), Some(Value::Table(suya))) => {
                 anotar_las_que_faltan(seccion, suya, &tramo, avisos);
             }

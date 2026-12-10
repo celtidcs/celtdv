@@ -5,6 +5,17 @@
 
 use std::cmp::Ordering;
 
+use super::estado::EstadoComponente;
+
+/// Cómo se pide una comprobación de componentes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModoDeComprobacion {
+    /// La del arranque: respeta el intervalo entre comprobaciones.
+    Automatica,
+    /// El usuario pulsó «Buscar actualizaciones»: ignora el intervalo.
+    Forzada,
+}
+
 /// Indica si hay que consultar la API de publicaciones.
 ///
 /// # Parámetros
@@ -12,7 +23,7 @@ use std::cmp::Ordering;
 /// - `ultima_comprobacion`: segundos Unix de la última consulta, si la hubo.
 /// - `ahora`: segundos Unix actuales.
 /// - `intervalo`: segundos mínimos entre dos consultas automáticas.
-/// - `forzar`: el usuario pulsó «Buscar actualizaciones».
+/// - `modo`: [`ModoDeComprobacion::Forzada`] ignora el intervalo.
 ///
 /// Si no está instalado, siempre hay que consultar. Si el reloj ha ido hacia
 /// atrás (última comprobación en el futuro), también, para no quedarse sin
@@ -22,9 +33,9 @@ pub fn toca_comprobar(
     ultima_comprobacion: Option<u64>,
     ahora: u64,
     intervalo: u64,
-    forzar: bool,
+    modo: ModoDeComprobacion,
 ) -> bool {
-    if forzar || !instalado {
+    if modo == ModoDeComprobacion::Forzada || !instalado {
         return true;
     }
     match ultima_comprobacion {
@@ -119,6 +130,69 @@ fn tramos(etiqueta: &str) -> Vec<Tramo<'_>> {
         inicio = fin;
     }
     resultado
+}
+
+/// La publicación que se acaba de encontrar: su etiqueta, el nombre de su
+/// archivo y la huella oficial de ese archivo.
+#[derive(Debug, Clone, Copy)]
+pub struct Disponible<'a> {
+    pub etiqueta: &'a str,
+    pub archivo: &'a str,
+    pub huella: &'a str,
+}
+
+/// Qué hacer con un componente tras encontrar su última publicación, con
+/// el estado que hay que escribir.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Accion {
+    /// Lo instalado sigue valiendo: solo se anota la comprobación.
+    AlDia(EstadoComponente),
+    /// Hay que descargar e instalar la publicación.
+    Instalar(EstadoComponente),
+}
+
+/// Decide si se instala la publicación disponible y qué estado queda.
+///
+/// Un componente con lista firmada (`firmada`) no vuelve nunca atrás: ni a
+/// una versión anterior ni a la misma con otro archivo, aunque la firma sea
+/// válida, porque una lista antigua bien firmada sigue siéndolo. Los demás
+/// siguen [`hay_que_actualizar`]. Si lo instalado sigue valiendo y es el
+/// mismo archivo oficial (misma etiqueta y huella), se anota su nombre si el
+/// estado aún no lo tenía.
+#[must_use]
+pub fn accion(
+    estado: &EstadoComponente,
+    instalado: bool,
+    disponible: Disponible<'_>,
+    firmada: bool,
+    ahora: u64,
+) -> Accion {
+    let version_instalada = estado.version.as_deref().filter(|_| instalado);
+    let instalada_con_huella = version_instalada.map(|v| (v, estado.sha256.as_deref()));
+    let actualizar = if firmada {
+        es_posterior(version_instalada, disponible.etiqueta)
+    } else {
+        hay_que_actualizar(instalada_con_huella, disponible.etiqueta, disponible.huella)
+    };
+    if actualizar {
+        return Accion::Instalar(EstadoComponente {
+            version: Some(disponible.etiqueta.to_string()),
+            sha256: Some(disponible.huella.to_string()),
+            ultima_comprobacion: Some(ahora),
+            archivo: Some(disponible.archivo.to_string()),
+        });
+    }
+    let mismo_archivo =
+        instalada_con_huella == Some((disponible.etiqueta, Some(disponible.huella)));
+    Accion::AlDia(EstadoComponente {
+        ultima_comprobacion: Some(ahora),
+        archivo: if mismo_archivo {
+            Some(disponible.archivo.to_string())
+        } else {
+            estado.archivo.clone()
+        },
+        ..estado.clone()
+    })
 }
 
 #[cfg(test)]

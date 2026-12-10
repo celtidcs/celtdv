@@ -48,8 +48,15 @@ impl<W: Write> Write for EscritorConHuella<W> {
     }
 }
 
+/// Huella sha256 de `bytes` en hexadecimal y minúsculas.
+#[must_use]
+pub fn de_bytes(bytes: &[u8]) -> String {
+    hexadecimal(&Sha256::digest(bytes))
+}
+
 /// Convierte bytes en texto hexadecimal en minúsculas.
-fn hexadecimal(bytes: &[u8]) -> String {
+#[must_use]
+pub fn hexadecimal(bytes: &[u8]) -> String {
     use std::fmt::Write as _;
     let mut texto = String::with_capacity(bytes.len() * 2);
     for b in bytes {

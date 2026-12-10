@@ -7,7 +7,7 @@ Qué contiene cada documento
 
 El manual de uso, documentation/usage.md, explica la aplicación paso a paso para quien no la conoce: cómo descargar un vídeo, una lista o solo el audio, cómo funcionan los paneles de componentes y de historial, qué se puede cambiar en la configuración y qué hacer cuando algo falla.
 
-La referencia de funcionalidades, documentation/features.md, describe con detalle técnico todo lo que hace el programa: la portabilidad, cómo se mantienen al día las herramientas y cómo se comprueban, por qué no se verifica la firma criptográfica, cómo se elige el contenedor del vídeo, cómo funciona el botón Detener y qué protecciones tiene contra un uso incorrecto.
+La referencia de funcionalidades, documentation/features.md, describe con detalle técnico todo lo que hace el programa: la portabilidad, cómo se mantienen al día las herramientas, cómo se comprueba la firma de yt-dlp y por qué de ffmpeg y deno solo se puede comprobar la huella sha256, cómo se elige el contenedor del vídeo, cómo funciona el botón Detener y qué protecciones tiene contra un uso incorrecto.
 
 La arquitectura, documentation/architecture.md, explica cómo está organizado el código, qué hace cada módulo, por qué se tomó cada decisión técnica y cómo se prueba.
 

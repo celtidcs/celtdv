@@ -1,12 +1,9 @@
 //! Único módulo del programa que habla con la biblioteca aviso-version-github.
 //!
 //! Copiado del módulo `aviso_de_version` del ejemplo de referencia de la
-//! biblioteca, con sus dos constantes puestas para CeltDV. Además contiene,
-//! en [`descarga_https`], el descargador HTTPS de los componentes, que usa el
-//! cliente `ureq` reexportado por la biblioteca para no llevar dos clientes
-//! HTTP en el programa.
-
-pub mod descarga_https;
+//! biblioteca, con sus dos constantes puestas para CeltDV. El descargador
+//! de los componentes, que usa el mismo cliente HTTP de la biblioteca, está
+//! en [`crate::red`].
 
 use aviso_version_github::{
     comprobar, proxy_del_sistema, ureq, AjustesDeVersionNueva, AvisoDeVersionNueva,
@@ -20,11 +17,11 @@ use std::thread;
 
 /// Nombre con que el programa se presenta en la cabecera User-Agent. Cada programa pone el
 /// suyo: letras, cifras, puntos, guiones y guiones bajos, empezando por letra o cifra.
-pub const NOMBRE_DEL_PROGRAMA: &str = "celtdv";
+pub const NOMBRE_DEL_PROGRAMA: &str = crate::identidad::NOMBRE_TECNICO;
 
 /// Repositorio dueño/nombre donde el programa publica sus versiones. Es el valor de fábrica
 /// de las preferencias; el usuario puede cambiarlo.
-pub const REPOSITORIO_DE_VERSIONES_POR_DEFECTO: &str = "celtidcs/celtdv";
+pub const REPOSITORIO_DE_VERSIONES_POR_DEFECTO: &str = crate::identidad::REPOSITORIO;
 
 /// Nombre del hilo de trabajo, para reconocerlo en un depurador o en un volcado.
 const NOMBRE_DEL_HILO: &str = "aviso-de-version";
@@ -92,7 +89,7 @@ pub type ResultadoDeVersion = Option<AvisoDeVersionNueva>;
 ///
 /// Es la que pasa el programa como fabricar. Las pruebas pasan una consulta falsa.
 pub fn consulta_real(origen: &OrigenDeLasVersiones) -> Box<dyn ConsultaDeVersion> {
-    match ProgramaQueConsulta::nuevo(NOMBRE_DEL_PROGRAMA, env!("CARGO_PKG_VERSION")) {
+    match ProgramaQueConsulta::nuevo(NOMBRE_DEL_PROGRAMA, crate::VERSION) {
         Ok(programa) => Box::new(ConsultaHttps::para_programa(
             origen,
             proxy_del_sistema(),
@@ -166,13 +163,27 @@ fn decidir(
         }
         match lista_de_publicaciones(origen, consulta) {
             ListaDePublicaciones::SinEstables => {}
-            ListaDePublicaciones::NoExiste => registrar(
-                &crate::textos::repositorio_de_versiones_no_disponible(&origen.url_de_consulta()),
-            ),
+            ListaDePublicaciones::NoExiste => registrar(&RepositorioNoDisponible {
+                url: origen.url_de_consulta(),
+            }),
             ListaDePublicaciones::ConEstablesOIlegible => registrar(&fallo),
         }
         None
     })
+}
+
+/// El repositorio de versiones no responde: la última publicación y la
+/// lista dan 404. El texto se compone en [`crate::textos`].
+struct RepositorioNoDisponible {
+    url: String,
+}
+
+impl fmt::Display for RepositorioNoDisponible {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&crate::textos::repositorio_de_versiones_no_disponible(
+            &self.url,
+        ))
+    }
 }
 
 /// Lo que dice la lista de publicaciones cuando la última da 404.

@@ -12,6 +12,10 @@
 //! - los datos portables (configuración, historial, binarios, cachés y
 //!   registro) van a la subcarpeta [`SUBCARPETA_DE_DATOS`] de la carpeta
 //!   autorizada, como si el ejecutable estuviera allí;
+//! - la carpeta de destino que se propone para las descargas es
+//!   [`SUBCARPETA_DE_DESCARGAS`], dentro de esa subcarpeta, y no la carpeta
+//!   «Descargas» del usuario ni la de `carpeta_destino_inicial`: nada sale
+//!   de la carpeta autorizada sin que se escriba otra carpeta en el campo;
 //! - no se comprueban los componentes ni la versión nueva al arrancar (no
 //!   se sale a la red sin que se pida); el botón «Buscar actualizaciones» y
 //!   las descargas sí salen a la red si se pulsan.
@@ -43,9 +47,13 @@ pub const TAMANO_DE_LA_PANTALLA: egui::Vec2 =
 /// Subcarpeta de la carpeta autorizada donde van los datos portables.
 pub const SUBCARPETA_DE_DATOS: &str = "celtdv-inspeccion";
 
+/// Subcarpeta de [`SUBCARPETA_DE_DATOS`] que se propone como destino de las
+/// descargas, para que tampoco ellas salgan de la carpeta autorizada.
+pub const SUBCARPETA_DE_DESCARGAS: &str = "descargas";
+
 /// Nombre con que se simula el ejecutable dentro de la subcarpeta; solo
 /// sirve para situar en ella la configuración y los datos.
-const EJECUTABLE_SIMULADO: &str = "celtdv";
+const EJECUTABLE_SIMULADO: &str = crate::identidad::NOMBRE_TECNICO;
 
 /// Acción propia: elige el formato (`{"accion":"elegir_formato","formato":"audio"}`).
 pub const ACCION_ELEGIR_FORMATO: &str = "elegir_formato";
@@ -83,7 +91,10 @@ pub fn carpeta_de(argumentos: &[String]) -> Result<CarpetaConfinada, Fallo> {
         .position(|argumento| argumento == ARGUMENTO_DE_LA_CARPETA)
         .and_then(|posicion| argumentos.get(posicion + 1))
         .ok_or_else(|| {
-            Fallo::nuevo(CodigoDeFallo::ArgumentosNoValidos, "falta --carpeta <ruta>")
+            Fallo::nuevo(
+                CodigoDeFallo::ArgumentosNoValidos,
+                textos::falta_la_carpeta_de_inspeccion(ARGUMENTO_DE_LA_CARPETA),
+            )
         })?;
     CarpetaConfinada::nueva(Path::new(valor))
 }
@@ -94,6 +105,11 @@ pub struct Adaptador {
 }
 
 impl Adaptador {
+    /// Envuelve la aplicación para atenderla por el protocolo.
+    pub fn nuevo(app: Aplicacion) -> Self {
+        Self { app }
+    }
+
     /// La aplicación inspeccionada, para las pruebas.
     #[cfg(test)]
     pub fn app(&self) -> &Aplicacion {
@@ -136,7 +152,7 @@ fn estado_consulta(consulta: &EstadoConsulta) -> Value {
             "tipo": "lista",
             "titulo": titulo,
             "videos": entradas.len(),
-            "marcados": entradas.iter().filter(|(_, m)| *m).count(),
+            "marcados": entradas.iter().filter(|e| e.marcada).count(),
         }),
     }
 }
@@ -151,8 +167,11 @@ fn estado_descarga(descarga: &EstadoDescarga) -> Value {
             json!({ "estado": "deteniendo", "actual": actual, "total": total })
         }
         EstadoDescarga::Completado => json!({ "estado": "completado" }),
+        EstadoDescarga::YaDescargado => json!({ "estado": "ya_descargado" }),
         EstadoDescarga::Cancelada => json!({ "estado": "cancelada" }),
-        EstadoDescarga::Fallido(e) => json!({ "estado": "fallido", "error": e }),
+        EstadoDescarga::Fallido(motivo) => {
+            json!({ "estado": "fallido", "error": crate::textos::describir_fallo(motivo) })
+        }
     }
 }
 
@@ -224,20 +243,17 @@ impl Adaptador {
 /// autorizada, sin diálogos nativos ni trabajos de arranque.
 pub fn aplicacion_en(carpeta: &CarpetaConfinada) -> Aplicacion {
     let subcarpeta = carpeta.raiz().join(SUBCARPETA_DE_DATOS);
-    let contexto = std::fs::create_dir_all(&subcarpeta)
+    let descargas = subcarpeta.join(SUBCARPETA_DE_DESCARGAS);
+    let contexto = std::fs::create_dir_all(&descargas)
         .map_err(|origen| crate::errores::Error::CrearCarpeta {
-            ruta: subcarpeta.clone(),
+            ruta: descargas.clone(),
             origen,
         })
         .and_then(|()| Contexto::desde_ejecutable(&subcarpeta.join(EJECUTABLE_SIMULADO)));
-    Aplicacion::nueva(
-        contexto,
-        Arranque {
-            comprobar_al_arrancar: false,
-            dialogos_nativos: false,
-            aviso_de_version: false,
-        },
-    )
+    let mut app = Aplicacion::nueva(contexto, Arranque::INSPECCION);
+    // Sin el prefijo extendido que trae la carpeta autorizada en Windows.
+    app.proponer_carpeta_destino(&crate::rutas::sin_prefijo_extendido(&descargas));
+    app
 }
 
 /// Una sesión de inspección sobre la aplicación, con su carpeta autorizada.
@@ -245,7 +261,7 @@ pub fn sesion(carpeta: CarpetaConfinada) -> Sesion<Adaptador> {
     let app = aplicacion_en(&carpeta);
     Sesion::nueva(
         egui::Context::default(),
-        Adaptador { app },
+        Adaptador::nuevo(app),
         TAMANO_DE_LA_PANTALLA,
         Some(carpeta),
     )

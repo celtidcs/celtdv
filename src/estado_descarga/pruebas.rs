@@ -2,16 +2,32 @@
 
 use super::*;
 
+#[test]
+fn dos_motivos_se_comparan_por_tipo_numeros_y_texto() {
+    let a = MotivoDelFallo::from(Error::Cancelada);
+    assert_eq!(a, MotivoDelFallo::from(Error::Cancelada));
+    assert_ne!(a, MotivoDelFallo::from(Error::NadaQueDescargar));
+    let lista = |fallidos| MotivoDelFallo::Lista {
+        fallidos,
+        total: 3,
+        ultimo: Arc::new(Error::Cancelada),
+    };
+    assert_eq!(lista(1), lista(1));
+    assert_ne!(lista(1), lista(2));
+    assert_ne!(lista(1), a);
+}
+
 fn en_estado(estado: EstadoDescarga) -> Descarga {
     Descarga { estado }
 }
 
-fn terminados() -> [EstadoDescarga; 4] {
+fn terminados() -> [EstadoDescarga; 5] {
     [
         EstadoDescarga::Inactivo,
         EstadoDescarga::Completado,
+        EstadoDescarga::YaDescargado,
         EstadoDescarga::Cancelada,
-        EstadoDescarga::Fallido("x".into()),
+        EstadoDescarga::Fallido(Error::NadaQueDescargar.into()),
     ]
 }
 
@@ -44,8 +60,11 @@ fn inactivo_descargando_completado() {
 fn descargando_a_fallido() {
     let mut d = Descarga::default();
     assert!(d.iniciar(2).is_ok());
-    assert!(d.terminar(FinDescarga::Fallida("sin red".into())));
-    assert_eq!(d.estado(), &EstadoDescarga::Fallido("sin red".into()));
+    assert!(d.terminar(FinDescarga::Fallida(Error::NadaQueDescargar.into())));
+    assert_eq!(
+        d.estado(),
+        &EstadoDescarga::Fallido(Error::NadaQueDescargar.into())
+    );
 }
 
 #[test]
@@ -140,25 +159,86 @@ fn un_final_sin_descarga_en_curso_se_ignora() {
 #[test]
 fn rechazar_solo_sin_descarga_en_curso() {
     let mut d = Descarga::default();
-    assert!(d.rechazar("carpeta".into()));
-    assert_eq!(d.estado(), &EstadoDescarga::Fallido("carpeta".into()));
+    assert!(d.rechazar(Error::NadaQueDescargar));
+    assert_eq!(
+        d.estado(),
+        &EstadoDescarga::Fallido(Error::NadaQueDescargar.into())
+    );
     assert!(d.iniciar(1).is_ok());
-    assert!(!d.rechazar("otra".into()));
+    assert!(!d.rechazar(Error::DescargaEnCurso));
     assert!(d.en_curso());
+}
+
+fn recuento(
+    total: usize,
+    ya_descargados: usize,
+    fallidos: usize,
+    ultimo_error: Option<Error>,
+) -> RecuentoDeLista {
+    RecuentoDeLista {
+        total,
+        ya_descargados,
+        fallidos,
+        ultimo_error: ultimo_error.map(Arc::new),
+    }
 }
 
 #[test]
 fn final_de_una_lista() {
-    let texto = |n: usize, t: usize| format!("{n}/{t}");
-    assert_eq!(fin_de_lista(3, 0, None, texto), FinDescarga::Completada);
     assert_eq!(
-        fin_de_lista(1, 1, Some("e".into()), texto),
-        FinDescarga::Fallida("e".into())
+        fin_de_lista(recuento(3, 0, 0, None)),
+        FinDescarga::Completada
     );
     assert_eq!(
-        fin_de_lista(3, 2, Some("e".into()), texto),
-        FinDescarga::Fallida("2/3".into())
+        fin_de_lista(recuento(1, 0, 1, Some(Error::Cancelada))),
+        FinDescarga::Fallida(Error::Cancelada.into())
     );
+    assert_eq!(
+        fin_de_lista(recuento(3, 0, 2, Some(Error::Cancelada))),
+        FinDescarga::Fallida(MotivoDelFallo::Lista {
+            fallidos: 2,
+            total: 3,
+            ultimo: Arc::new(Error::Cancelada),
+        })
+    );
+}
+
+#[test]
+fn una_lista_es_ya_descargada_solo_si_lo_estaban_todos() {
+    assert_eq!(
+        fin_de_lista(recuento(1, 1, 0, None)),
+        FinDescarga::YaDescargada
+    );
+    assert_eq!(
+        fin_de_lista(recuento(3, 3, 0, None)),
+        FinDescarga::YaDescargada
+    );
+    assert_eq!(
+        fin_de_lista(recuento(3, 2, 0, None)),
+        FinDescarga::Completada
+    );
+    assert_eq!(
+        fin_de_lista(recuento(0, 0, 0, None)),
+        FinDescarga::Completada
+    );
+    assert_eq!(
+        fin_de_lista(recuento(3, 2, 1, Some(Error::Cancelada))),
+        FinDescarga::Fallida(MotivoDelFallo::Lista {
+            fallidos: 1,
+            total: 3,
+            ultimo: Arc::new(Error::Cancelada),
+        })
+    );
+}
+
+#[test]
+fn terminar_ya_descargada_deja_el_estado_ya_descargado() {
+    let mut d = Descarga::default();
+    assert!(d.iniciar(1).is_ok());
+    assert!(d.terminar(FinDescarga::YaDescargada));
+    assert_eq!(d.estado(), &EstadoDescarga::YaDescargado);
+    assert!(!d.en_curso());
+    assert!(d.iniciar(1).is_ok(), "se puede descargar otra vez");
 }
 
 /// Proceso simulado: cuenta cuántas veces se le pidió detener.
@@ -226,4 +306,27 @@ fn un_fallo_al_detener_se_devuelve_y_queda_deteniendo() {
     assert!(d.detener(Some(&proceso)).is_err());
     assert_eq!(proceso.detenciones.get(), 1);
     assert!(matches!(d.estado(), EstadoDescarga::Deteniendo { .. }));
+}
+
+/// C8: el final de la descarga anterior se olvida, pero nunca una descarga
+/// en curso.
+#[test]
+fn olvidar_el_final_solo_sin_descarga_en_curso() {
+    let mut d = Descarga::default();
+    assert!(
+        !d.olvidar_el_final(),
+        "sin final que olvidar no cambia nada"
+    );
+    assert!(d.rechazar(Error::NadaQueDescargar));
+    assert!(d.olvidar_el_final());
+    assert_eq!(d.estado(), &EstadoDescarga::Inactivo);
+    assert!(d.iniciar(2).is_ok());
+    assert!(!d.olvidar_el_final());
+    assert_eq!(
+        d.estado(),
+        &EstadoDescarga::Descargando {
+            actual: 1,
+            total: 2
+        }
+    );
 }

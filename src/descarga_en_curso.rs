@@ -11,7 +11,7 @@
 
 use std::sync::Arc;
 
-use crate::errores::Resultado;
+use crate::errores::{Error, Resultado};
 use crate::estado_descarga::{Descarga, Detenible, EstadoDescarga, FinDescarga};
 
 /// Descarga con el control del proceso que la ejecuta. Solo cambia con sus
@@ -75,6 +75,17 @@ impl<C: Detenible> DescargaEnCurso<C> {
         self.descarga.detener(control)
     }
 
+    /// Pide detener (ver [`Descarga::pedir_detener`]) y devuelve el control
+    /// que hay que detener, para hacerlo fuera del hilo de la interfaz.
+    /// Sin descarga que detener devuelve `None` y no cambia nada.
+    pub fn pedir_detener(&mut self) -> Option<Arc<C>> {
+        if self.descarga.pedir_detener() {
+            self.control.clone()
+        } else {
+            None
+        }
+    }
+
     /// Registra el final del trabajo y suelta el control (ver
     /// [`Descarga::terminar`]).
     pub fn terminar(&mut self, fin: FinDescarga) -> bool {
@@ -85,9 +96,14 @@ impl<C: Detenible> DescargaEnCurso<C> {
         terminada
     }
 
+    /// Olvida el final de la anterior (ver [`Descarga::olvidar_el_final`]).
+    pub fn olvidar_el_final(&mut self) -> bool {
+        self.descarga.olvidar_el_final()
+    }
+
     /// La descarga no pudo empezar (ver [`Descarga::rechazar`]).
-    pub fn rechazar(&mut self, texto: String) -> bool {
-        self.descarga.rechazar(texto)
+    pub fn rechazar(&mut self, error: Error) -> bool {
+        self.descarga.rechazar(error)
     }
 }
 

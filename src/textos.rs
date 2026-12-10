@@ -4,9 +4,15 @@ use std::io;
 use std::path::Path;
 
 use crate::argumentos::{Calidad, Formato, Resolucion};
-use crate::config::{AvisoDeConfiguracion, TipoDeAviso, NOMBRE_ARCHIVO_CONFIGURACION};
+use crate::calendario::{fecha_civil, FechaUtc};
+use crate::causa_de_ytdlp::{self, CausaConocida};
+use crate::config::{
+    AvisoDeConfiguracion, TipoDeAviso, NOMBRE_ARCHIVO_CONFIGURACION, SERVIDOR_OFICIAL,
+};
 use crate::errores::{Error, MotivoCarpeta, MotivoInvalidez};
-use crate::historial::{EntradaHistorial, ResultadoDescarga};
+use crate::estado_descarga::MotivoDelFallo;
+use crate::historial::{EntradaHistorial, FormatoAnotado, ResultadoDescarga};
+use crate::identidad::NOMBRE_VISIBLE;
 use crate::instalador::firma::lector::FalloDeFirma;
 use crate::instalador::ResultadoComprobacion;
 use crate::instalador::{Avance, EventoPreparacion};
@@ -15,7 +21,7 @@ use crate::proceso::LineaSalida;
 use crate::servicio::VersionInstalada;
 
 /// Título de la ventana y de las pantallas.
-pub const TITULO: &str = "CeltDV";
+pub const TITULO: &str = NOMBRE_VISIBLE;
 /// Subtítulo de la pantalla principal.
 pub const SUBTITULO: &str = "Descargador de vídeos portable";
 /// Aviso de la pantalla de preparación.
@@ -25,16 +31,42 @@ pub const COMPROBANDO_DEPENDENCIAS: &str = "Comprobando los componentes…";
 /// Última línea del registro de preparación.
 pub const TODO_LISTO: &str = "Todo listo.";
 /// Título de la pantalla de error.
-pub const TITULO_ERROR: &str = "CeltDV: error de preparación";
+#[must_use]
+pub fn titulo_error() -> String {
+    format!("{NOMBRE_VISIBLE}: error de preparación")
+}
+
 /// Consejo de la pantalla de error.
-pub const CONSEJO_ERROR: &str =
-    "Revisa la conexión a internet y el archivo celtdv.toml, y vuelve a abrir la aplicación.";
+#[must_use]
+pub fn consejo_error() -> String {
+    format!(
+        "Revisa la conexión a internet y el archivo {NOMBRE_ARCHIVO_CONFIGURACION}, y vuelve a abrir la aplicación."
+    )
+}
 /// Detalle del aviso de configuración cuando una sección aparece como
 /// valor o un valor como sección.
 pub const SECCION_Y_VALOR_CAMBIADOS: &str = "una sección y un valor no se pueden intercambiar";
 
 /// Texto de un aviso de la lectura de `celtdv.toml`.
 pub fn describir_aviso_de_configuracion(aviso: &AvisoDeConfiguracion) -> String {
+    con_punto_final(aviso_de_configuracion_sin_punto(aviso))
+}
+
+/// Signos con que puede terminar ya una frase.
+const FINALES_DE_FRASE: [char; 4] = ['.', '?', '!', '…'];
+
+/// El texto con punto final si es una frase que aún no lo tiene. Así todos
+/// los mensajes de error y de aviso terminan igual, sin repetir el punto en
+/// cada uno ni ponerlo dos veces cuando el detalle del sistema ya lo trae.
+#[must_use]
+pub fn con_punto_final(texto: String) -> String {
+    match texto.chars().last() {
+        Some(ultimo) if !FINALES_DE_FRASE.contains(&ultimo) => format!("{texto}."),
+        _ => texto,
+    }
+}
+
+fn aviso_de_configuracion_sin_punto(aviso: &AvisoDeConfiguracion) -> String {
     let clave = &aviso.clave;
     match &aviso.tipo {
         TipoDeAviso::NoEsToml { detalle } => format!(
@@ -52,8 +84,14 @@ pub fn describir_aviso_de_configuracion(aviso: &AvisoDeConfiguracion) -> String 
         TipoDeAviso::ClaveQueFalta => format!(
             "{NOMBRE_ARCHIVO_CONFIGURACION}: falta «{clave}»; se usa su valor por defecto"
         ),
+        TipoDeAviso::SeccionYValorCambiados => format!(
+            "{NOMBRE_ARCHIVO_CONFIGURACION}: el valor de «{clave}» no es válido ({SECCION_Y_VALOR_CAMBIADOS}); se usa el valor por defecto"
+        ),
         TipoDeAviso::ValorNoValido { detalle } => format!(
             "{NOMBRE_ARCHIVO_CONFIGURACION}: el valor de «{clave}» no es válido ({detalle}); se usa el valor por defecto"
+        ),
+        TipoDeAviso::OrigenNoOficial { servidor } => format!(
+            "{NOMBRE_ARCHIVO_CONFIGURACION}: «{clave}» descarga de {servidor}, que no es el origen oficial ({SERVIDOR_OFICIAL}); se usa, pero comprueba que es lo que quieres"
         ),
     }
 }
@@ -63,26 +101,36 @@ pub fn describir_aviso_de_configuracion(aviso: &AvisoDeConfiguracion) -> String 
 /// repositorio que no existe o no es público).
 pub fn repositorio_de_versiones_no_disponible(url: &str) -> String {
     format!(
-        "el repositorio de versiones no existe o no es público ({url}): no se puede saber si hay una versión nueva de CeltDV"
+        "el repositorio de versiones no existe o no es público ({url}): no se puede saber si hay una versión nueva de {NOMBRE_VISIBLE}"
     )
 }
 
 /// Título del diálogo del sistema cuando la ventana no se puede abrir.
-pub const TITULO_FALLO_DE_VENTANA: &str = "CeltDV no puede abrir su ventana";
+#[must_use]
+pub fn titulo_fallo_de_ventana() -> String {
+    format!("{NOMBRE_VISIBLE} no puede abrir su ventana")
+}
 
 /// Texto de ese diálogo, con el detalle técnico al final.
 pub fn fallo_de_la_ventana(detalle: &str) -> String {
     format!(
-        "CeltDV no ha podido abrir su ventana. La causa más habitual es que el equipo no ofrece OpenGL 2.0 o posterior, que CeltDV necesita para dibujarla: actualiza el controlador de la tarjeta gráfica o, en una máquina virtual, activa la aceleración 3D. Detalle: {detalle}"
+        "{NOMBRE_VISIBLE} no ha podido abrir su ventana. La causa más habitual es que el equipo no ofrece OpenGL 2.0 o posterior, que {NOMBRE_VISIBLE} necesita para dibujarla: actualiza el controlador de la tarjeta gráfica o, en una máquina virtual, activa la aceleración 3D. Detalle: {detalle}"
     )
 }
 
 /// Etiqueta del campo de URL.
-pub const ETIQUETA_URL: &str = "URL del vídeo o de la lista de reproducción:";
+pub const ETIQUETA_URL: &str =
+    "Dirección (URL) del vídeo o de la lista de reproducción (YouTube y muchos otros sitios):";
 /// Texto de ejemplo del campo de URL.
 pub const EJEMPLO_URL: &str = "https://www.youtube.com/watch?v=…";
 /// Botón que consulta las resoluciones o los vídeos de la URL.
 pub const BOTON_CONSULTAR: &str = "Consultar formatos";
+
+/// Botón que detiene la consulta en curso; ocupa el sitio de Consultar.
+pub const BOTON_CANCELAR_CONSULTA: &str = "Cancelar consulta";
+
+/// La consulta la detuvo el usuario.
+pub const CONSULTA_CANCELADA: &str = "Consulta cancelada.";
 /// Mientras se consulta.
 pub const CONSULTANDO: &str = "Consultando…";
 /// Etiqueta de la carpeta de destino.
@@ -101,6 +149,9 @@ pub const ETIQUETA_RESOLUCION: &str = "resolución";
 pub const ETIQUETA_RESOLUCION_MAXIMA: &str = "resolución máxima de cada vídeo";
 /// Opción sin límite de resolución.
 pub const CALIDAD_MEJOR: &str = "Mejor disponible";
+/// Aviso cuando el sitio no dice las resoluciones del vídeo.
+pub const SIN_RESOLUCIONES: &str =
+    "Este sitio no dice qué resoluciones tiene este vídeo: se descargará la mejor calidad disponible.";
 /// Aviso cuando aún no se han consultado las resoluciones.
 pub const SIN_CONSULTAR: &str =
     "Pulsa «Consultar formatos» para ver las resoluciones reales de este vídeo.";
@@ -115,7 +166,9 @@ pub const BOTON_DESCARGANDO: &str = "Descargando…";
 /// Botón que detiene la descarga.
 pub const BOTON_DETENER: &str = "Detener";
 /// Estado: completado.
-pub const ESTADO_COMPLETADO: &str = "Completado";
+pub const ESTADO_COMPLETADO: &str = "Completada";
+/// Estado: el archivo ya estaba en la carpeta y no se descargó otra vez.
+pub const ESTADO_YA_DESCARGADO: &str = "Ya estaba descargado";
 /// Estado: cancelada por el usuario.
 pub const ESTADO_CANCELADA: &str = "Cancelada";
 /// Estado: en curso.
@@ -128,6 +181,9 @@ pub const ETIQUETA_PROGRESO: &str = "Progreso:";
 pub const INICIANDO_DESCARGA: &str = "Iniciando la descarga…";
 /// Última línea de una descarga correcta.
 pub const DESCARGA_COMPLETADA: &str = "Descarga completada correctamente.";
+/// Última línea de una descarga cuyo archivo ya estaba hecho.
+pub const DESCARGA_YA_EXISTIA: &str =
+    "Ya estaba descargado: el archivo ya existía en la carpeta de destino y no se ha vuelto a descargar.";
 /// Línea de una descarga detenida.
 pub const DESCARGA_CANCELADA: &str =
     "Descarga cancelada. Se han borrado los archivos a medias de esta descarga.";
@@ -158,41 +214,32 @@ pub const FORMATO_AUDIO: &str = "Audio mp3";
 /// Prefijo de las líneas de error de yt-dlp.
 const PREFIJO_AVISO: &str = "[!] ";
 
-/// Nombre visible de un componente.
-pub fn nombre_componente(componente: Componente) -> &'static str {
-    match componente {
-        Componente::YtDlp => "yt-dlp",
-        Componente::Ffmpeg => "ffmpeg",
-        Componente::Deno => "deno",
-    }
-}
-
 /// Texto de un hito de la preparación.
 pub fn describir_evento(evento: &EventoPreparacion) -> String {
     match evento {
         EventoPreparacion::Comprobando(c) => {
-            format!("{}: buscando la última versión…", nombre_componente(*c))
+            format!("{}: buscando la última versión…", c.identificador())
         }
         EventoPreparacion::Descargando {
             componente,
             version,
         } => format!(
             "{}: descargando la versión {version}…",
-            nombre_componente(*componente)
+            componente.identificador()
         ),
         EventoPreparacion::Progreso { componente, avance } => match avance {
             Avance::Porcentaje(p) => {
-                format!("  {} … {p} %", nombre_componente(*componente))
+                format!("  {} … {p} %", componente.identificador())
             }
             Avance::Bytes(b) => {
-                format!("  {} … {b} bytes", nombre_componente(*componente))
+                format!("  {} … {b} bytes", componente.identificador())
             }
         },
         EventoPreparacion::HuellaVerificada(c) => {
-            format!("{}: huella sha256 verificada.", nombre_componente(*c))
+            format!("{}: huella sha256 verificada.", c.identificador())
         }
-        EventoPreparacion::Extrayendo(c) => format!("{}: extrayendo…", nombre_componente(*c)),
-        EventoPreparacion::Instalado(c) => format!("{}: instalado.", nombre_componente(*c)),
+        EventoPreparacion::Extrayendo(c) => format!("{}: extrayendo…", c.identificador()),
+        EventoPreparacion::Instalado(c) => format!("{}: instalado.", c.identificador()),
     }
 }
 
@@ -231,9 +278,29 @@ pub fn linea_historial(entrada: &EntradaHistorial) -> String {
         "{} · {} · {} · {}",
         fecha(entrada.fecha),
         entrada.titulo,
-        entrada.formato,
+        describir_formato_anotado(&entrada.formato),
         describir_resultado(&entrada.resultado)
     )
+}
+
+/// Texto del formato de una entrada del historial.
+#[must_use]
+pub fn describir_formato_anotado(formato: &FormatoAnotado) -> String {
+    match formato {
+        FormatoAnotado::Pedido(formato) => describir_formato(formato),
+        FormatoAnotado::DescritoEnVersion1(texto) => texto.clone(),
+    }
+}
+
+/// Texto del motivo del fallo de una descarga.
+#[must_use]
+pub fn describir_fallo(motivo: &MotivoDelFallo) -> String {
+    match motivo {
+        MotivoDelFallo::Error(error) => estado_error(error),
+        MotivoDelFallo::Lista {
+            fallidos, total, ..
+        } => lista_con_fallos(*fallidos, *total),
+    }
 }
 
 /// Detalle del error de un historial con una versión de formato que este
@@ -245,7 +312,16 @@ pub fn version_de_historial_desconocida(version: u32) -> String {
 /// Respuesta de la inspección a un formato que no es ninguno de los dos
 /// admitidos (`video` o `audio`).
 pub fn formato_de_inspeccion_no_valido(video: &str, audio: &str, otro: Option<&str>) -> String {
-    format!("formato debe ser «{video}» o «{audio}», no {otro:?}")
+    format!(
+        "formato debe ser «{video}» o «{audio}», no {}",
+        otro.map_or_else(|| "ninguno".to_string(), |o| format!("«{o}»"))
+    )
+}
+
+/// La inspección se pidió sin la carpeta autorizada.
+#[must_use]
+pub fn falta_la_carpeta_de_inspeccion(argumento: &str) -> String {
+    format!("falta {argumento} <ruta>")
 }
 
 /// Fallo de entrada o salida que corta la inspección.
@@ -274,21 +350,29 @@ pub fn describir_version(v: &VersionInstalada) -> String {
     match v.ultima_comprobacion {
         Some(s) => format!(
             "{}: {version} (comprobado el {})",
-            nombre_componente(v.componente),
+            v.componente.identificador(),
             fecha(s)
         ),
-        None => format!("{}: {version}", nombre_componente(v.componente)),
+        None => format!("{}: {version}", v.componente.identificador()),
     }
 }
 
 /// Resultado de la comprobación de un componente.
 pub fn describir_comprobacion(componente: Componente, r: &ResultadoComprobacion) -> String {
-    let nombre = nombre_componente(componente);
+    let nombre = componente.identificador();
     match r {
         ResultadoComprobacion::NoTocaba => {
-            format!("{nombre}: no tocaba comprobar todavía.")
+            format!(
+                "{nombre}: no hace falta comprobarlo todavía; la última comprobación es reciente."
+            )
         }
         ResultadoComprobacion::AlDia => format!("{nombre}: está al día."),
+        // Una compilación nueva de la misma versión (ffmpeg publica cada día
+        // con la misma versión) no dice «de n8.1.4 a n8.1.4».
+        ResultadoComprobacion::Actualizado {
+            anterior: Some(a),
+            nueva,
+        } if a == nueva => format!("{nombre}: instalada una compilación nueva de {nueva}."),
         ResultadoComprobacion::Actualizado {
             anterior: Some(a),
             nueva,
@@ -310,51 +394,27 @@ pub fn describir_comprobacion(componente: Componente, r: &ResultadoComprobacion)
 pub fn describir_resultado(r: &ResultadoDescarga) -> String {
     match r {
         ResultadoDescarga::Completada => ESTADO_COMPLETADO.to_string(),
+        ResultadoDescarga::YaDescargada => ESTADO_YA_DESCARGADO.to_string(),
         ResultadoDescarga::Cancelada => ESTADO_CANCELADA.to_string(),
-        ResultadoDescarga::Fallida(e) => format!("Error: {e}"),
+        ResultadoDescarga::Fallida { mensaje } => format!("Error: {mensaje}"),
     }
 }
 
 /// Aviso de versión nueva de CeltDV.
 pub fn version_nueva(version: &str) -> String {
-    format!("Hay una versión nueva de CeltDV: {version}.")
+    format!("Hay una versión nueva de {NOMBRE_VISIBLE}: {version}.")
 }
-
-/// Segundos por día.
-const SEGUNDOS_POR_DIA: u64 = 86_400;
-/// Segundos por hora y por minuto.
-const SEGUNDOS_POR_HORA: u64 = 3_600;
-const SEGUNDOS_POR_MINUTO: u64 = 60;
 
 /// Fecha y hora UTC de unos segundos Unix: «2026-12-06 10:30 UTC».
-///
-/// Lógica pura. Conversión de días a fecha civil del algoritmo
-/// `civil_from_days` de Howard Hinnant
-/// (https://howardhinnant.github.io/date_algorithms.html#civil_from_days).
 pub fn fecha(segundos_unix: u64) -> String {
-    let dias = segundos_unix / SEGUNDOS_POR_DIA;
-    let resto = segundos_unix % SEGUNDOS_POR_DIA;
-    let (anio, mes, dia) = civil_desde_dias(dias);
-    format!(
-        "{anio:04}-{mes:02}-{dia:02} {:02}:{:02} UTC",
-        resto / SEGUNDOS_POR_HORA,
-        (resto % SEGUNDOS_POR_HORA) / SEGUNDOS_POR_MINUTO
-    )
-}
-
-fn civil_desde_dias(dias: u64) -> (u64, u64, u64) {
-    // Constantes del algoritmo: 719468 días del 0000-03-01 al 1970-01-01;
-    // eras de 146097 días (400 años).
-    let z = dias + 719_468;
-    let era = z / 146_097;
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let dia = doy - (153 * mp + 2) / 5 + 1;
-    let mes = if mp < 10 { mp + 3 } else { mp - 9 };
-    let anio = yoe + era * 400 + u64::from(mes <= 2);
-    (anio, mes, dia)
+    let FechaUtc {
+        anio,
+        mes,
+        dia,
+        hora,
+        minuto,
+    } = fecha_civil(segundos_unix);
+    format!("{anio:04}-{mes:02}-{dia:02} {hora:02}:{minuto:02} UTC")
 }
 
 /// Texto de una línea de salida de yt-dlp.
@@ -368,6 +428,46 @@ pub fn describir_linea(linea: &LineaSalida) -> String {
 /// Texto del estado de error de una descarga.
 pub fn estado_error(error: &Error) -> String {
     format!("Error: {error}")
+}
+
+/// Explicación en español de una causa conocida de error de yt-dlp. La
+/// línea original va debajo, tras [`DETALLE_TECNICO`], y en el registro.
+#[must_use]
+pub fn explicar_causa(causa: CausaConocida) -> String {
+    let texto = match causa {
+        CausaConocida::ProtegidoConDrm => {
+            "Este vídeo está protegido contra copia (DRM) y no se puede descargar."
+        }
+        CausaConocida::ExigeSesion => {
+            return format!("Este vídeo exige iniciar sesión o una contraseña en el sitio. {NOMBRE_VISIBLE} no inicia sesión ni usa las cookies del navegador, así que solo descarga lo que se puede ver sin cuenta.");
+        }
+        CausaConocida::BloqueadoEnElPais => "El sitio no deja ver este vídeo desde tu país.",
+        CausaConocida::SitioNoAdmitido => {
+            "Esta dirección no es de ningún sitio que yt-dlp sepa descargar. La lista de sitios admitidos está en https://github.com/yt-dlp/yt-dlp/blob/master/supportedsites.md."
+        }
+        CausaConocida::Rechazada => {
+            "El sitio ha rechazado la descarga. Algunos sitios bloquean las descargas automáticas desde ciertas conexiones; vuelve a intentarlo más tarde o desde otra red."
+        }
+        CausaConocida::NoDisponible => {
+            "El vídeo no existe o el sitio ya no lo ofrece. Comprueba la dirección."
+        }
+        CausaConocida::SinConexion => {
+            "No se pudo conectar con el sitio. Comprueba la conexión a internet y vuelve a intentarlo."
+        }
+        CausaConocida::Privado => {
+            "Este vídeo es privado: solo pueden verlo su autor y las personas a las que él dé acceso."
+        }
+        CausaConocida::RestringidoPorEdad => {
+            return format!("El sitio solo muestra este vídeo a quien demuestra su edad con una cuenta. {NOMBRE_VISIBLE} no inicia sesión, así que no puede descargarlo.");
+        }
+        CausaConocida::DirectoNoDisponible => {
+            "Es una emisión en directo que todavía no ha empezado o que ya terminó sin dejar una grabación. Vuelve a intentarlo cuando se pueda ver."
+        }
+        CausaConocida::TiempoAgotado => {
+            "El sitio tardó demasiado en responder y se agotó el tiempo de espera. Vuelve a intentarlo más tarde."
+        }
+    };
+    texto.to_string()
 }
 
 /// Explicación de por qué no vale una carpeta de destino.
@@ -404,10 +504,10 @@ fn describir_fallo_de_firma(fallo: FalloDeFirma) -> String {
             format!("usa el algoritmo {algoritmo} y solo se admite RSA")
         }
         FalloDeFirma::HashNoAdmitido(hash) => {
-            format!("usa el hash {hash} y solo se admiten SHA2-256 y SHA2-512")
+            format!("usa la función de resumen {hash} y solo se admiten SHA2-256 y SHA2-512")
         }
         FalloDeFirma::SubpaqueteCriticoDesconocido(tipo) => {
-            format!("lleva un subpaquete crítico desconocido de tipo {tipo}")
+            format!("contiene un dato obligatorio que el programa no conoce (tipo {tipo})")
         }
         FalloDeFirma::SinHuellaDelEmisor => "no indica bien la huella de quien firma".into(),
         FalloDeFirma::EmisorDistinto => "está hecha con otra clave".into(),
@@ -423,10 +523,10 @@ fn describir_motivo(motivo: &MotivoInvalidez) -> &'static str {
     match motivo {
         MotivoInvalidez::HuellaMalFormada => "una huella sha256 debe tener 64 cifras hexadecimales",
         MotivoInvalidez::UrlNoSegura => {
-            "la dirección debe empezar por https:// y no tener espacios"
+            "la dirección de la configuración debe empezar por https:// y no tener espacios"
         }
         MotivoInvalidez::UrlVideoMalFormada => {
-            "la URL debe empezar por http:// o https:// y no tener espacios"
+            "la dirección del vídeo debe empezar por http:// o https:// y no tener espacios"
         }
         MotivoInvalidez::NombreCarpetaNoSimple => {
             "debe ser un solo nombre de carpeta, sin separadores ni «..»"
@@ -440,19 +540,19 @@ fn describir_motivo(motivo: &MotivoInvalidez) -> &'static str {
         MotivoInvalidez::PaginaUltimaNoValida => {
             "debe ser la página de la última publicación, terminada en /releases/latest"
         }
+        MotivoInvalidez::ComponentesIncompletos => {
+            "debe tener una subsección por componente, las mismas de la configuración por defecto, ni más ni menos"
+        }
     }
 }
 
-/// Prefijo con que Windows marca las rutas extendidas, que devuelve
-/// `canonicalize` y que el usuario no escribe nunca
-/// (https://learn.microsoft.com/windows/win32/fileio/naming-a-file#win32-file-namespaces).
-const PREFIJO_DE_RUTA_EXTENDIDA: &str = r"\\?\";
+/// Aviso en el progreso cuando ya hay un archivo con el mismo nombre que
+/// salió de otra fuente.
+pub const MISMO_NOMBRE_DE_OTRA_FUENTE: &str = "Ya hay un archivo con este nombre que no salió de esta dirección: se descarga con el identificador del vídeo en el nombre.";
 
-/// Prefijo extendido de una ruta de red (`\\?\UNC\servidor\...`).
-const PREFIJO_DE_RUTA_EXTENDIDA_DE_RED: &str = r"\\?\UNC\";
-
-/// Comienzo de una ruta de red normal.
-const PREFIJO_DE_RUTA_DE_RED: &str = r"\\";
+/// Comienzo de la línea con el texto original de un error de yt-dlp, que
+/// va debajo de la explicación en español.
+pub const DETALLE_TECNICO: &str = "Detalle técnico: ";
 
 /// El programa que se quiso lanzar no existe.
 pub const NO_SE_ENCUENTRA_EL_PROGRAMA: &str = "no se encuentra el programa";
@@ -460,17 +560,11 @@ pub const NO_SE_ENCUENTRA_EL_PROGRAMA: &str = "no se encuentra el programa";
 pub const SIN_PERMISO_PARA_EJECUTAR: &str = "no hay permiso para ejecutarlo";
 
 /// La ruta como la escribiría el usuario: sin el prefijo extendido de
-/// Windows. Lógica pura: trabaja con el texto, igual en todas las
-/// plataformas.
+/// Windows ([`crate::rutas::sin_prefijo_extendido`]).
 pub fn ruta_legible(ruta: &Path) -> String {
-    let texto = ruta.display().to_string();
-    if let Some(resto) = texto.strip_prefix(PREFIJO_DE_RUTA_EXTENDIDA_DE_RED) {
-        return format!("{PREFIJO_DE_RUTA_DE_RED}{resto}");
-    }
-    match texto.strip_prefix(PREFIJO_DE_RUTA_EXTENDIDA) {
-        Some(resto) => resto.to_string(),
-        None => texto,
-    }
+    crate::rutas::sin_prefijo_extendido(ruta)
+        .display()
+        .to_string()
 }
 
 /// Nombre del programa, sin su carpeta.
@@ -493,6 +587,10 @@ fn describir_fallo_al_lanzar(origen: &io::Error) -> String {
 
 /// Texto de un error para el usuario.
 pub fn describir_error(error: &Error) -> String {
+    con_punto_final(error_sin_punto(error))
+}
+
+fn error_sin_punto(error: &Error) -> String {
     match error {
         Error::RutaEjecutable { origen } => {
             format!("No se pudo averiguar dónde está el ejecutable: {origen}")
@@ -504,7 +602,7 @@ pub fn describir_error(error: &Error) -> String {
             sistema,
             arquitectura,
         } => format!(
-            "Plataforma no soportada: {sistema} {arquitectura}. CeltDV funciona en Windows y Linux x86_64."
+            "Este sistema no es compatible: {sistema} {arquitectura}. {NOMBRE_VISIBLE} funciona en Windows y en Linux de 64 bits (x86_64)."
         ),
         Error::LeerConfiguracion { ruta, origen } => format!(
             "No se pudo leer la configuración {}: {origen}",
@@ -523,7 +621,7 @@ pub fn describir_error(error: &Error) -> String {
             valor,
             motivo,
         } => format!(
-            "Valor no válido en «{campo}» ({valor:?}): {}.",
+            "Valor no válido en «{campo}» («{valor}»): {}.",
             describir_motivo(motivo)
         ),
         Error::CrearCarpeta { ruta, origen } => {
@@ -599,6 +697,26 @@ pub fn describir_error(error: &Error) -> String {
             "El historial {} estaba dañado ({detalle}); se ha apartado y se empieza uno nuevo",
             ruta_legible(ruta)
         ),
+        Error::HistorialVersionDesconocida { ruta, version } => format!(
+            "El historial {} no se puede leer ({}); se ha apartado y se empieza uno nuevo",
+            ruta_legible(ruta),
+            version_de_historial_desconocida(*version)
+        ),
+        Error::BinarioDemasiadoGrande {
+            ruta,
+            bytes_maximos,
+        } => format!(
+            "{} pasa de {} MB al descomprimirlo, el máximo de «megabytes_maximos_por_binario» en {NOMBRE_ARCHIVO_CONFIGURACION}; no se instala",
+            ruta_legible(ruta),
+            bytes_maximos / crate::config::BYTES_POR_MEGABYTE
+        ),
+        Error::ConsultaSinRespuesta { segundos } => format!(
+            "yt-dlp no respondió en {segundos} segundos y se detuvo la consulta. Vuelve a intentarlo; si la lista es muy larga, sube «segundos_maximos_de_consulta» en {NOMBRE_ARCHIVO_CONFIGURACION}"
+        ),
+        Error::HistorialSinLeer { ruta } => format!(
+            "El historial {} no se pudo leer al arrancar; para no perderlo, esta sesión no lo modifica",
+            ruta_legible(ruta)
+        ),
         Error::Cancelada => "Descarga cancelada".to_string(),
         Error::DescargaEnCurso => "Ya hay una descarga en curso".to_string(),
         Error::NadaQueDescargar => "No hay ningún vídeo marcado para descargar".to_string(),
@@ -609,17 +727,30 @@ pub fn describir_error(error: &Error) -> String {
             programa,
             codigo,
             ultimo_error,
-        } => {
-            let nombre = nombre_de_programa(programa);
-            let final_del_proceso = match codigo {
-                Some(c) => format!("{nombre} terminó con el código {c}"),
-                None => format!("{nombre} terminó por una señal"),
+        } => proceso_fallido(programa, *codigo, ultimo_error.as_deref()),
+    }
+}
+
+/// El fallo de un programa externo: la explicación en español de su última
+/// línea de error (o, si no se reconoce, cómo terminó) y, debajo, esa
+/// línea tal cual tras [`DETALLE_TECNICO`].
+fn proceso_fallido(programa: &Path, codigo: Option<i32>, ultimo_error: Option<&str>) -> String {
+    let nombre = nombre_de_programa(programa);
+    let final_del_proceso = match codigo {
+        Some(c) => format!("{nombre} terminó con el código {c}"),
+        None => format!("{nombre} terminó por una señal"),
+    };
+    match ultimo_error {
+        Some(causa) => {
+            let explicacion = match causa_de_ytdlp::causa_conocida(causa) {
+                Some(conocida) => explicar_causa(conocida),
+                None => {
+                    format!("{final_del_proceso} por un motivo que {NOMBRE_VISIBLE} no reconoce.")
+                }
             };
-            match ultimo_error {
-                Some(causa) => format!("{final_del_proceso}. Causa: {causa}"),
-                None => format!("{final_del_proceso}, sin decir la causa"),
-            }
+            format!("{explicacion}\n{DETALLE_TECNICO}{causa}")
         }
+        None => format!("{final_del_proceso}, sin decir la causa"),
     }
 }
 

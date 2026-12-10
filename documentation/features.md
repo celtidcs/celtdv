@@ -22,7 +22,7 @@ Se instala si la etiqueta es posterior a la instalada o si, con la misma etiquet
 
 Después coloca el binario nuevo al lado del instalado, con otro nombre, y lo ejecuta para pedirle su versión. Solo si responde bien sustituye al anterior; si no, se queda con el anterior. La sustitución es completa o no es: ffmpeg trae dos programas, ffmpeg y ffprobe, y si al sustituir el segundo algo falla, el primero vuelve a su versión anterior.
 
-Si hay una descarga de vídeo en marcha, la sustitución espera a que termine. Sin red, o si algo de lo anterior falla, CeltDV sigue usando lo que ya tiene instalado. El panel Componentes muestra la versión de cada herramienta, cuándo se comprobó y cómo acabó la última comprobación.
+Si hay una consulta o una descarga en marcha, la herramienta no se sustituye: la actualización queda para la próxima comprobación y el panel lo dice. Al descomprimir, ningún programa puede pasar de megabytes_maximos_por_binario, 400 MB por defecto; si pasa, se borra lo escrito y no se instala. Sin red, o si algo de lo anterior falla, CeltDV sigue usando lo que ya tiene instalado. El panel Componentes muestra la versión de cada herramienta, cuándo se comprobó y cómo acabó la última comprobación.
 
 
 La firma de yt-dlp
@@ -33,7 +33,7 @@ CeltDV lleva dentro una copia exacta de esa clave, con su huella AC0C BBE6 848D 
 
 La firma garantiza que la lista es de yt-dlp, pero no de qué fecha es: una lista antigua sigue estando bien firmada. Para que nadie pueda hacer volver atrás a CeltDV sirviéndole una publicación anterior, yt-dlp solo se instala si su versión es estrictamente posterior a la instalada; nunca una anterior ni la misma con otro archivo. Además, antes de sustituir el yt-dlp instalado, CeltDV ejecuta el nuevo y exige que diga ser exactamente la versión de la publicación que se pidió.
 
-La firma se lee con un lector propio, pequeño y estricto, que sigue el estándar OpenPGP, RFC 9580 (https://www.rfc-editor.org/rfc/rfc9580). Solo admite el caso de yt-dlp: un único paquete de firma de la versión 4, de un documento binario, con RSA y SHA2-256 o SHA2-512, y con la huella del emisor dentro de la parte firmada, que tiene que ser la de la clave de yt-dlp. Rechaza cualquier otra cosa: otras versiones, otros algoritmos, longitudes que no cuadran o que pasan de los límites, datos de más y subpaquetes críticos que no conoce. Lee los bytes sin poder salirse de ellos, de modo que una firma manipulada produce un rechazo y nunca un cierre del programa. La operación RSA la hace la biblioteca rsa en su versión 0.10 (https://crates.io/crates/rsa/0.10.0), escrita solo en Rust y la primera con la corrección de la vulnerabilidad RUSTSEC-2023-0071 (https://rustsec.org/advisories/RUSTSEC-2023-0071.html). El 7 de diciembre de 2026 ni rsa 0.10.0 ni sus dependencias tienen avisos abiertos en la base de avisos de RustSec (https://rustsec.org/packages/rsa.html), y la auditoría de dependencias del proyecto pasa sin ninguno.
+La firma se lee con un lector propio, pequeño y estricto, que sigue el estándar OpenPGP, RFC 9580 (https://www.rfc-editor.org/rfc/rfc9580). Solo admite el caso de yt-dlp: un único paquete de firma de la versión 4, de un documento binario, con RSA y SHA2-256 o SHA2-512, y con la huella del emisor dentro de la parte firmada, que tiene que ser la de la clave de yt-dlp. Rechaza cualquier otra cosa: otras versiones, otros algoritmos, longitudes que no cuadran o que pasan de los límites, datos de más y subpaquetes críticos que no conoce. Lee los bytes sin poder salirse de ellos, de modo que una firma manipulada produce un rechazo y nunca un cierre del programa. La operación RSA la hace la biblioteca rsa en su versión 0.10 (https://crates.io/crates/rsa/0.10.0), escrita solo en Rust y la primera con la corrección de la vulnerabilidad RUSTSEC-2023-0071 (https://rustsec.org/advisories/RUSTSEC-2023-0071.html). En la fecha de cada versión, la auditoría de dependencias del proyecto, que consulta la base de avisos de RustSec (https://rustsec.org/packages/rsa.html), pasa sin ningún aviso para rsa ni para el resto de dependencias.
 
 No se usa una biblioteca completa de OpenPGP porque las dos principales siguen atadas a la versión 0.9 de rsa, la que tiene la vulnerabilidad: rPGP, el crate pgp, en su versión 0.22.0 (https://crates.io/crates/pgp/0.22.0/dependencies), y sequoia-openpgp 2.5.1 con su motor escrito solo en Rust (https://crates.io/crates/sequoia-openpgp/2.5.1/dependencies); los demás motores de sequoia dependen de bibliotecas en C del sistema, lo que rompería el ejecutable portable.
 
@@ -42,7 +42,7 @@ ffmpeg y deno no publican firmas, así que para ellos no hay nada que comprobar 
 
 Consulta de formatos y resolución exacta
 
-Al pulsar Consultar formatos, o Enter en la dirección, CeltDV pregunta a yt-dlp qué formatos tiene el vídeo y muestra sus resoluciones reales, ordenadas de mayor a menor, con la tasa de fotogramas cuando hay varias para la misma altura. Si eliges una, se descarga exactamente esa altura y, si elegiste también la tasa de fotogramas, como mucho esa. Mejor disponible deja que yt-dlp elija la mejor calidad.
+Al pulsar Consultar formatos, o Enter en la dirección, CeltDV pregunta a yt-dlp qué formatos tiene el vídeo y muestra sus resoluciones reales, ordenadas de mayor a menor, con la tasa de fotogramas cuando el sitio la da. Si eliges una, se descarga exactamente esa altura y, si elegiste también la tasa de fotogramas, como mucho esa. Mejor disponible deja que yt-dlp elija la mejor calidad. La consulta se puede cancelar con su botón y, si yt-dlp no responde en segundos_maximos_de_consulta, que por defecto son 300, CeltDV la detiene y lo dice.
 
 
 El contenedor del vídeo
@@ -70,7 +70,7 @@ Detener
 
 El botón Detener pasa el estado a Deteniendo, termina yt-dlp y todos los procesos que haya lanzado, ffmpeg incluido, borra los archivos a medias que yt-dlp deja mientras descarga, que son los .part, los .ytdl y los fragmentos, y deja el estado en Cancelada. En una lista, detiene también los vídeos que faltaban.
 
-En Linux, yt-dlp se lanza en su propio grupo de procesos y se termina el grupo entero; en Windows se termina el árbol de procesos completo con taskkill.
+En Linux, yt-dlp se lanza en su propio grupo de procesos y se termina el grupo entero; en Windows se termina el árbol de procesos completo con taskkill, y si taskkill falla se dice y queda en el registro. La ventana no espera a que el proceso termine: el estado pasa a Deteniendo en el acto. Los restos a medias solo se borran dentro de la carpeta de destino de esa descarga.
 
 Si pulsas Detener justo cuando yt-dlp está arrancando, la petición no se pierde. La marca de detener y el proceso se registran bajo el mismo cerrojo, y si el proceso arranca después de que pidieras detener, CeltDV lo termina en cuanto lo registra.
 
@@ -79,7 +79,7 @@ Historial
 
 Cada descarga, completada, cancelada o fallida, queda en el panel Historial con su fecha, su título, su formato, su resultado y su carpeta. El botón Abrir carpeta abre la carpeta de una entrada y Borrar historial lo vacía. En Linux lo intenta con xdg-open y, si no está, con gio open; si no hay ninguno, lo dice en español y muestra la ruta para copiarla.
 
-El historial se guarda en el archivo historial.json de la carpeta de datos, escribiendo primero un archivo nuevo y renombrándolo después, para que un corte a mitad no lo estropee. Si aun así el archivo se daña, CeltDV lo aparta con la terminación .danado, arranca con el historial vacío y avisa.
+El historial se guarda en el archivo historial.json de la carpeta de datos, escribiendo primero un archivo nuevo y renombrándolo después, para que un corte a mitad no lo estropee. Si aun así el archivo se daña, CeltDV lo aparta con la terminación .danado seguida de un número que cambia cada vez, para no pisar uno apartado antes, arranca con el historial vacío y avisa. Si el archivo existe pero no se puede leer, por ejemplo porque otro programa lo tiene abierto, CeltDV no lo toca en toda la sesión y avisa de ello. Los historiales de la versión 0.4.0 se siguen leyendo.
 
 
 Aviso de versión nueva

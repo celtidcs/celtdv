@@ -30,8 +30,8 @@ const FIRMA_PNG: [u8; 8] = [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1A, b'\n'];
 const BITS_POR_CANAL: u8 = 8;
 const COLOR_RGBA: u8 = 6;
 
-/// Bytes por píxel RGBA de 8 bits.
-const BYTES_POR_PIXEL: usize = 4;
+/// Bytes por píxel RGBA de 8 bits, los mismos que da el dibujo del icono.
+const BYTES_POR_PIXEL: usize = icono::BYTES_POR_PIXEL;
 
 /// Filtro «ninguno» al principio de cada fila (https://www.w3.org/TR/png/#9Filter-types).
 const FILTRO_NINGUNO: u8 = 0;
@@ -138,12 +138,12 @@ pub fn comprobar(carpeta: &Path) -> Resultado<()> {
     let leida = fs::read_to_string(&entrada_ruta)
         .map_err(|e| format!("{}: {e}", entrada_ruta.display()))?;
     if leida != entrada() {
-        return Err(format!("{} no es la esperada", entrada_ruta.display()));
+        return Err(format!("{} no es la esperada", entrada_ruta.display()).into());
     }
     let icono_ruta = carpeta.join(nombre_del_icono());
     let leido = fs::read(&icono_ruta).map_err(|e| format!("{}: {e}", icono_ruta.display()))?;
     if leido != icono_png()? {
-        return Err(format!("{} no es el esperado", icono_ruta.display()));
+        return Err(format!("{} no es el esperado", icono_ruta.display()).into());
     }
     println!(
         "escritorio: {} y {} correctos",

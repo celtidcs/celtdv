@@ -7,7 +7,7 @@
 //!
 //! Reglas:
 //! - Antes de cada vídeo se mira si el usuario pidió detener.
-//! - Cada vídeo descargado, cancelado o fallido se anota.
+//! - Cada vídeo descargado, ya descargado, cancelado o fallido se anota.
 //! - Un vídeo cancelado corta la lista entera: no se descarga ninguno más.
 //! - Un vídeo fallido no corta la lista; el final lo resume
 //!   [`fin_de_lista`].
@@ -17,11 +17,12 @@
 //! ([`PuertoDescarga`]) no decide nada sobre la cancelación.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
+use crate::descargado::Descargado;
 use crate::errores::{Error, Resultado};
-use crate::estado_descarga::{fin_de_lista, Cancelable, FinDescarga};
+use crate::estado_descarga::{fin_de_lista, Cancelable, FinDescarga, RecuentoDeLista};
 use crate::historial::ResultadoDescarga;
-use crate::textos;
 
 /// Entrada y salida del recorrido de la lista.
 pub trait PuertoLista<T> {
@@ -29,27 +30,38 @@ pub trait PuertoLista<T> {
     fn cancelado(&self) -> bool;
     /// Empieza el vídeo `posicion` (desde 1) de `total`.
     fn empezar(&mut self, posicion: usize, total: usize, trabajo: &T);
-    /// Descarga un vídeo y devuelve sus archivos finales.
+    /// Descarga un vídeo y devuelve sus archivos finales y si ya existían.
     ///
     /// # Errores
     /// [`Error::Cancelada`] si se detuvo; cualquier otro si falló.
-    fn descargar(&mut self, trabajo: &T) -> Resultado<Vec<PathBuf>>;
+    fn descargar(&mut self, trabajo: &T) -> Resultado<Descargado>;
     /// Anota cómo terminó un vídeo.
     fn anotar(&mut self, trabajo: &T, archivos: Vec<PathBuf>, resultado: ResultadoDescarga);
 }
 
 /// Descarga `trabajos` en orden con `puerto` y devuelve cómo terminó.
 pub fn recorrer<T>(trabajos: &[T], puerto: &mut dyn PuertoLista<T>) -> FinDescarga {
-    let total = trabajos.len();
-    let mut fallidos = 0;
-    let mut ultimo_error = None;
+    let mut recuento = RecuentoDeLista {
+        total: trabajos.len(),
+        ..RecuentoDeLista::default()
+    };
+    let total = recuento.total;
     for (indice, trabajo) in trabajos.iter().enumerate() {
         if puerto.cancelado() {
             return FinDescarga::Cancelada;
         }
         puerto.empezar(indice + 1, total, trabajo);
         match puerto.descargar(trabajo) {
-            Ok(archivos) => puerto.anotar(trabajo, archivos, ResultadoDescarga::Completada),
+            Ok(Descargado {
+                archivos,
+                ya_existia: true,
+            }) => {
+                recuento.ya_descargados += 1;
+                puerto.anotar(trabajo, archivos, ResultadoDescarga::YaDescargada);
+            }
+            Ok(Descargado { archivos, .. }) => {
+                puerto.anotar(trabajo, archivos, ResultadoDescarga::Completada);
+            }
             Err(Error::Cancelada) => {
                 puerto.anotar(trabajo, Vec::new(), ResultadoDescarga::Cancelada);
                 return FinDescarga::Cancelada;
@@ -58,14 +70,16 @@ pub fn recorrer<T>(trabajos: &[T], puerto: &mut dyn PuertoLista<T>) -> FinDescar
                 puerto.anotar(
                     trabajo,
                     Vec::new(),
-                    ResultadoDescarga::Fallida(error.to_string()),
+                    ResultadoDescarga::Fallida {
+                        mensaje: error.to_string(),
+                    },
                 );
-                fallidos += 1;
-                ultimo_error = Some(textos::estado_error(&error));
+                recuento.fallidos += 1;
+                recuento.ultimo_error = Some(Arc::new(error));
             }
         }
     }
-    fin_de_lista(total, fallidos, ultimo_error, textos::lista_con_fallos)
+    fin_de_lista(recuento)
 }
 
 /// Entrada y salida de una lista que se descarga con un control `C`: como
@@ -74,11 +88,12 @@ pub fn recorrer<T>(trabajos: &[T], puerto: &mut dyn PuertoLista<T>) -> FinDescar
 pub trait PuertoDescarga<T, C: ?Sized> {
     /// Empieza el vídeo `posicion` (desde 1) de `total`.
     fn empezar(&mut self, posicion: usize, total: usize, trabajo: &T);
-    /// Descarga un vídeo con `control` y devuelve sus archivos finales.
+    /// Descarga un vídeo con `control` y devuelve sus archivos finales y si
+    /// ya existían.
     ///
     /// # Errores
     /// [`Error::Cancelada`] si se detuvo; cualquier otro si falló.
-    fn descargar(&mut self, trabajo: &T, control: &C) -> Resultado<Vec<PathBuf>>;
+    fn descargar(&mut self, trabajo: &T, control: &C) -> Resultado<Descargado>;
     /// Anota cómo terminó un vídeo.
     fn anotar(&mut self, trabajo: &T, archivos: Vec<PathBuf>, resultado: ResultadoDescarga);
 }
@@ -110,7 +125,7 @@ impl<T, C: Cancelable + ?Sized> PuertoLista<T> for ConControl<'_, T, C> {
         self.puerto.empezar(posicion, total, trabajo);
     }
 
-    fn descargar(&mut self, trabajo: &T) -> Resultado<Vec<PathBuf>> {
+    fn descargar(&mut self, trabajo: &T) -> Resultado<Descargado> {
         self.puerto.descargar(trabajo, self.control)
     }
 

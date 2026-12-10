@@ -5,19 +5,36 @@
 # El programa no lo reescribe nunca: si encuentra una clave que no conoce,
 # una que falta o un valor no válido, usa para ella el valor por defecto,
 # arranca igual y lo avisa en la ventana y en el registro.
-# Todas las carpetas se crean junto al ejecutable; nunca en APPDATA, HOME
-# ni XDG, y el programa no modifica el PATH del sistema.
+# Todas las carpetas se crean junto al ejecutable, nunca en las carpetas de
+# configuración de Windows (APPDATA) ni de Linux (la carpeta personal y las
+# carpetas XDG), y el programa no modifica el PATH del sistema. Fuera de su
+# carpeta solo escribe los vídeos que descargas, en la carpeta que elijas.
+# Los cambios se aplican la próxima vez que se abre CeltDV.
 
 [general]
+# Ningún número de esta sección puede ser cero.
 # Segundos máximos para establecer la conexión con un servidor.
 segundos_espera_conexion = 30
 # Segundos máximos para descargar un paquete completo (el de ffmpeg para
 # Windows pesa unos 190 MB).
 segundos_espera_total_paquete = 1800
+# Segundos máximos para una petición pequeña: la página de la última
+# publicación, una lista de huellas o su firma (pocos kilobytes).
+segundos_espera_total_lista = 60
 # Tamaño máximo aceptado por paquete descargado, en megabytes. Protege el
 # disco frente a respuestas anómalas; el paquete mayor (ffmpeg para Windows)
 # ronda los 190 MB.
 megabytes_maximos_por_paquete = 400
+# Tamaño máximo de cada programa al descomprimir un paquete, en megabytes.
+# Protege el disco frente a un paquete anómalo que se descomprima sin fin;
+# el programa mayor (ffmpeg para Linux) ocupa unos 176 MB descomprimido.
+megabytes_maximos_por_binario = 400
+# Tamaño del registro de errores (errores.log) en megabytes: al pasarlo, se
+# guarda como errores.log.1, sustituyendo al anterior, y se empieza otro.
+megabytes_maximos_del_registro = 5
+# Segundos máximos de una consulta (Consultar): si yt-dlp no responde en
+# ese tiempo, se detiene y se avisa. Un canal de 5565 vídeos tardó unos 41 s.
+segundos_maximos_de_consulta = 300
 # Carpeta de destino propuesta al abrir el programa. Vacía significa la
 # carpeta «Descargas» del usuario (solo se propone; el programa no guarda
 # allí nada suyo).
@@ -33,19 +50,21 @@ cache_ytdlp = "cache-yt-dlp"
 cache_deno = "cache-deno"
 temporales = "tmp"
 registro = "registro"
-# Caché de sombreadores del controlador gráfico Mesa (Linux), para que no
-# escriba en ~/.cache.
+# Caché del controlador gráfico Mesa de Linux, para que no escriba en tu
+# carpeta personal.
 cache_graficos = "cache-graficos"
 
-# ---------------------------------------------------------------------------
-# Componentes externos y su actualización automática.
+# Componentes externos y su actualización automática. Estas secciones solo
+# hace falta cambiarlas si un proyecto cambia de sitio sus publicaciones; lo
+# normal es no tocarlas.
 #
 # Al arrancar (en segundo plano) y con el botón «Buscar actualizaciones», se
 # pide la página de la última publicación de cada componente
 # («pagina_ultima», que GitHub redirige a la página de su etiqueta:
 # https://docs.github.com/en/repositories/releasing-projects-on-github/linking-to-releases).
 # No se sigue la redirección: de ella sale la etiqueta, que tiene que empezar
-# por «prefijo_etiqueta». No se usa la API de GitHub ni se gasta su cuota.
+# por «prefijo_etiqueta». Para los componentes no se usa la API de GitHub ni
+# se gasta su cuota.
 #
 # Seguridad: se descarga la lista oficial de huellas de esa publicación
 # («archivo_huellas»; «{archivo}» se sustituye por el nombre del archivo). La
@@ -64,10 +83,9 @@ cache_graficos = "cache-graficos"
 # «formato_huellas»: «sha256sum» (líneas «huella  nombre») o «huella_unica»
 # (la lista trae una sola huella, como las de deno).
 # «horas_entre_comprobaciones»: intervalo mínimo entre dos comprobaciones
-# automáticas; el botón de la interfaz no lo respeta.
-# ---------------------------------------------------------------------------
+# automáticas; el botón de la interfaz no lo respeta. No puede ser cero.
 
-# yt-dlp. Huellas: SHA2-256SUMS de cada publicación (p. ej.
+# yt-dlp. Huellas: SHA2-256SUMS de cada publicación (por ejemplo
 # https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.06/SHA2-256SUMS),
 # firmada en SHA2-256SUMS.sig.
 [componentes.yt_dlp]
@@ -82,7 +100,8 @@ archivo_linux = "yt-dlp_linux"
 
 # ffmpeg: compilaciones estáticas GPL diarias de FFmpeg-Builds, rama 8.1 (para
 # cambiar de rama, cambia «8.1» en los dos patrones). Su última publicación
-# lleva siempre la etiqueta «latest». Huellas: checksums.sha256 de la
+# lleva siempre la etiqueta «latest», así que el prefijo es la etiqueta
+# entera. Huellas: checksums.sha256 de la
 # publicación (https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/latest/checksums.sha256).
 # 720 horas = 30 días.
 [componentes.ffmpeg]
@@ -97,7 +116,7 @@ archivo_linux = "ffmpeg-n8.1*-linux64-gpl-8.1.tar.xz"
 
 # deno: motor de JavaScript que yt-dlp necesita para resolver los retos de
 # YouTube (https://github.com/yt-dlp/yt-dlp/wiki/EJS). Huellas: un archivo
-# «.sha256sum» por paquete (p. ej.
+# «.sha256sum» por paquete (por ejemplo
 # https://github.com/denoland/deno/releases/download/v2.9.8/deno-x86_64-unknown-linux-gnu.zip.sha256sum).
 # 720 horas = 30 días.
 [componentes.deno]

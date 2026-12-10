@@ -40,7 +40,7 @@ deno es el motor de JavaScript que yt-dlp necesita para resolver los retos de Yo
 
 GitHub y el aviso de versión nueva
 
-La biblioteca aviso-version-github consulta, en un hilo aparte, la última publicación del repositorio celtidcs/celtdv, según la sección del aviso de versión de celtdv.toml. Mientras el repositorio no tenga publicaciones, la consulta no encuentra nada y no molesta: solo lo anota en el registro de errores.
+La biblioteca aviso-version-github consulta, en un hilo aparte, la última publicación del repositorio celtidcs/celtdv, según la sección del aviso de versión de celtdv.toml. Mientras el repositorio no tenga ninguna publicación estable, no hay nada más nuevo que avisar: CeltDV no muestra nada ni anota nada en el registro. Solo anota el caso en que el repositorio no existe o no es público, o en que la consulta falla por otra causa.
 
 
 Sitios de vídeo

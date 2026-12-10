@@ -1,6 +1,8 @@
 //! Historial persistente de descargas en la carpeta portable.
 //!
-//! Se guarda como JSON con número de versión del formato. La escritura es
+//! Se guarda como JSON con número de versión del formato. La versión 2
+//! guarda el formato pedido tipado; la 1 lo guardaba ya descrito en texto y
+//! se sigue leyendo, con ese texto. La escritura es
 //! atómica (archivo temporal y renombrado). Un archivo dañado o de una
 //! versión desconocida no impide arrancar: se aparta con otro nombre y se
 //! empieza un historial vacío.
@@ -11,10 +13,14 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::argumentos::Formato;
 use crate::errores::{Error, Resultado};
 
 /// Versión del formato del archivo de historial.
-pub const VERSION_FORMATO: u32 = 1;
+pub const VERSION_FORMATO: u32 = 2;
+
+/// Versión anterior del formato, que se sigue leyendo.
+pub const VERSION_FORMATO_1: u32 = 1;
 
 /// Nombre del archivo de historial dentro de la carpeta de datos.
 pub const NOMBRE_ARCHIVO: &str = "historial.json";
@@ -22,7 +28,8 @@ pub const NOMBRE_ARCHIVO: &str = "historial.json";
 /// Sufijo del archivo temporal durante la escritura.
 const SUFIJO_TEMPORAL: &str = ".nuevo";
 
-/// Sufijo con el que se aparta un historial dañado.
+/// Sufijo con el que se aparta un historial dañado; le siguen un guion y
+/// los segundos Unix, para no pisar uno apartado antes.
 const SUFIJO_DANADO: &str = ".danado";
 
 /// Entradas máximas que se conservan; las más antiguas se descartan. Mil
@@ -36,10 +43,24 @@ const ENTRADAS_MAXIMAS: usize = 1000;
 pub enum ResultadoDescarga {
     /// Terminó bien.
     Completada,
+    /// El archivo ya estaba en la carpeta de destino y yt-dlp no lo volvió
+    /// a descargar.
+    YaDescargada,
     /// La detuvo el usuario.
     Cancelada,
     /// Falló, con la descripción del error.
-    Fallida(String),
+    Fallida { mensaje: String },
+}
+
+/// El formato de una descarga anotada.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FormatoAnotado {
+    /// El formato pedido (versión 2 del archivo).
+    Pedido(Formato),
+    /// El texto que guardaba una entrada de la versión 1, que no guardaba
+    /// el formato tipado.
+    DescritoEnVersion1(String),
 }
 
 /// Una descarga del historial.
@@ -51,8 +72,8 @@ pub struct EntradaHistorial {
     pub titulo: String,
     /// URL descargada.
     pub url: String,
-    /// Descripción del formato pedido.
-    pub formato: String,
+    /// Formato pedido.
+    pub formato: FormatoAnotado,
     /// Carpeta de destino.
     pub carpeta: PathBuf,
     /// Archivos finales que anotó yt-dlp.
@@ -67,24 +88,86 @@ struct ArchivoHistorial {
     entradas: Vec<EntradaHistorial>,
 }
 
+/// Solo la versión del archivo, para saber cómo leer el resto.
+#[derive(Deserialize)]
+struct SoloVersion {
+    version: u32,
+}
+
+/// Archivo de la versión 1.
+#[derive(Deserialize)]
+struct ArchivoVersion1 {
+    entradas: Vec<EntradaVersion1>,
+}
+
+/// Entrada de la versión 1: el formato en texto y el fallo sin campo.
+#[derive(Deserialize)]
+struct EntradaVersion1 {
+    fecha: u64,
+    titulo: String,
+    url: String,
+    formato: String,
+    carpeta: PathBuf,
+    archivos: Vec<PathBuf>,
+    resultado: ResultadoVersion1,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum ResultadoVersion1 {
+    Completada,
+    YaDescargada,
+    Cancelada,
+    Fallida(String),
+}
+
+impl From<EntradaVersion1> for EntradaHistorial {
+    fn from(v1: EntradaVersion1) -> Self {
+        let resultado = match v1.resultado {
+            ResultadoVersion1::Completada => ResultadoDescarga::Completada,
+            ResultadoVersion1::YaDescargada => ResultadoDescarga::YaDescargada,
+            ResultadoVersion1::Cancelada => ResultadoDescarga::Cancelada,
+            ResultadoVersion1::Fallida(mensaje) => ResultadoDescarga::Fallida { mensaje },
+        };
+        Self {
+            fecha: v1.fecha,
+            titulo: v1.titulo,
+            url: v1.url,
+            formato: FormatoAnotado::DescritoEnVersion1(v1.formato),
+            carpeta: v1.carpeta,
+            archivos: v1.archivos,
+            resultado,
+        }
+    }
+}
+
+/// Lee `texto` como JSON de tipo `T`.
+fn leer_json<T: serde::de::DeserializeOwned>(texto: &str, ruta: &Path) -> Resultado<T> {
+    serde_json::from_str(texto).map_err(|e| Error::HistorialDanado {
+        ruta: ruta.to_path_buf(),
+        detalle: e.to_string(),
+    })
+}
+
 /// Interpreta el texto del archivo de historial.
 ///
 /// # Errores
-/// [`Error::HistorialDanado`] si no es el JSON esperado o
-/// su versión no es [`VERSION_FORMATO`].
+/// [`Error::HistorialDanado`] si no es el JSON esperado y
+/// [`Error::HistorialVersionDesconocida`] si su versión no es
+/// [`VERSION_FORMATO`] ni [`VERSION_FORMATO_1`].
 pub fn analizar(texto: &str, ruta: &Path) -> Resultado<Vec<EntradaHistorial>> {
-    let archivo: ArchivoHistorial =
-        serde_json::from_str(texto).map_err(|e| Error::HistorialDanado {
+    match leer_json::<SoloVersion>(texto, ruta)?.version {
+        VERSION_FORMATO => Ok(leer_json::<ArchivoHistorial>(texto, ruta)?.entradas),
+        VERSION_FORMATO_1 => Ok(leer_json::<ArchivoVersion1>(texto, ruta)?
+            .entradas
+            .into_iter()
+            .map(EntradaHistorial::from)
+            .collect()),
+        version => Err(Error::HistorialVersionDesconocida {
             ruta: ruta.to_path_buf(),
-            detalle: e.to_string(),
-        })?;
-    if archivo.version != VERSION_FORMATO {
-        return Err(Error::HistorialDanado {
-            ruta: ruta.to_path_buf(),
-            detalle: crate::textos::version_de_historial_desconocida(archivo.version),
-        });
+            version,
+        }),
     }
-    Ok(archivo.entradas)
 }
 
 /// Compone el texto del archivo de historial.
@@ -111,15 +194,28 @@ pub fn serializar(entradas: &[EntradaHistorial], ruta: &Path) -> Resultado<Strin
 pub struct Historial {
     ruta: PathBuf,
     entradas: Vec<EntradaHistorial>,
+    /// El archivo existe pero no se pudo leer: no se escribe, para no
+    /// perder lo que tenga.
+    sin_leer: bool,
+}
+
+/// Ruta con la que se aparta el historial dañado `ruta` en el instante
+/// `ahora`.
+fn ruta_apartada(ruta: &Path, ahora: u64) -> PathBuf {
+    let mut apartado = ruta.as_os_str().to_owned();
+    apartado.push(format!("{SUFIJO_DANADO}-{ahora}"));
+    PathBuf::from(apartado)
 }
 
 impl Historial {
     /// Carga el historial de `carpeta_datos`.
     ///
     /// # Devuelve
-    /// El historial y, si el archivo estaba dañado, el error (el archivo se
-    /// ha apartado con el sufijo `.danado` y se empieza vacío).
-    pub fn cargar(carpeta_datos: &Path) -> (Self, Option<Error>) {
+    /// El historial y, si no se pudo usar el archivo, el error. Si estaba
+    /// dañado o era de una versión desconocida, se ha apartado con el
+    /// sufijo `.danado-<ahora>` y se empieza vacío. Si no se pudo leer, se
+    /// empieza vacío y no se escribe en toda la sesión.
+    pub fn cargar(carpeta_datos: &Path, ahora: u64) -> (Self, Option<Error>) {
         let ruta = carpeta_datos.join(NOMBRE_ARCHIVO);
         let leido = match fs::read_to_string(&ruta) {
             Ok(texto) => analizar(&texto, &ruta),
@@ -129,22 +225,25 @@ impl Historial {
                 origen,
             }),
         };
-        match leido {
-            Ok(entradas) => (Self { ruta, entradas }, None),
-            Err(error) => {
-                let mut apartado = ruta.as_os_str().to_owned();
-                apartado.push(SUFIJO_DANADO);
+        let (entradas, sin_leer, aviso) = match leido {
+            Ok(entradas) => (entradas, false, None),
+            Err(
+                error @ (Error::HistorialDanado { .. } | Error::HistorialVersionDesconocida { .. }),
+            ) => {
                 // Si no se puede apartar, se sobrescribirá al guardar.
-                let _ = fs::rename(&ruta, PathBuf::from(apartado));
-                (
-                    Self {
-                        ruta,
-                        entradas: Vec::new(),
-                    },
-                    Some(error),
-                )
+                let _ = fs::rename(&ruta, ruta_apartada(&ruta, ahora));
+                (Vec::new(), false, Some(error))
             }
-        }
+            Err(error) => (Vec::new(), true, Some(error)),
+        };
+        (
+            Self {
+                ruta,
+                entradas,
+                sin_leer,
+            },
+            aviso,
+        )
     }
 
     /// Entradas, de la más antigua a la más reciente.
@@ -173,7 +272,16 @@ impl Historial {
     }
 
     /// Escribe el archivo de forma atómica.
+    ///
+    /// # Errores
+    /// [`Error::HistorialSinLeer`] si no se pudo leer al arrancar, y
+    /// [`Error::Disco`].
     fn guardar(&self) -> Resultado<()> {
+        if self.sin_leer {
+            return Err(Error::HistorialSinLeer {
+                ruta: self.ruta.clone(),
+            });
+        }
         let texto = serializar(&self.entradas, &self.ruta)?;
         let mut temporal = self.ruta.as_os_str().to_owned();
         temporal.push(SUFIJO_TEMPORAL);

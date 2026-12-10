@@ -29,17 +29,19 @@ fn main() -> Result<(), eframe::Error> {
             std::env::set_var(VARIABLE_CACHE_MESA, c.carpetas().cache_graficos());
         }
     }
-    let carpeta_registro = contexto
-        .as_ref()
-        .ok()
-        .map(|c| c.carpetas().registro().to_path_buf());
+    let registro = contexto.as_ref().ok().map(|c| {
+        celtdv::registro::ArchivoDeRegistro::nuevo(
+            c.carpetas().registro(),
+            c.configuracion().general.bytes_maximos_del_registro(),
+        )
+    });
     let resultado = celtdv::ui::ejecutar(contexto);
     if let Err(error) = &resultado {
         // El programa no tiene consola en Windows: sin esto, el error solo
         // iría a la salida de errores, que nadie ve.
         celtdv::ventana_fallida::avisar(
             &error.to_string(),
-            carpeta_registro.as_deref(),
+            registro.as_ref(),
             &mut celtdv::ventana_fallida::dialogo_nativo,
         );
     }

@@ -59,14 +59,27 @@ fn fragmentos_de(destino: &Path) -> Vec<PathBuf> {
         .unwrap_or_default()
 }
 
-/// Borra los archivos a medias de los destinos indicados.
+/// Indica si `destino` está dentro de `carpeta`, tras resolver los `..` y
+/// los enlaces de los dos. Si alguno no existe, no lo está.
+fn dentro_de(destino: &Path, carpeta: &Path) -> bool {
+    let (Some(padre), Ok(carpeta)) = (destino.parent(), fs::canonicalize(carpeta)) else {
+        return false;
+    };
+    fs::canonicalize(padre).is_ok_and(|padre| padre.starts_with(carpeta))
+}
+
+/// Borra los archivos a medias de los destinos indicados que estén dentro
+/// de `carpeta`, la de la descarga. Las rutas vienen de la salida de
+/// yt-dlp, con el título que da el sitio: lo que quede fuera de la carpeta
+/// no se toca.
 ///
 /// # Devuelve
 /// Los archivos borrados. Los que no existen o no se pueden borrar se
 /// omiten: es limpieza tras una cancelación y no debe tapar el resultado.
-pub fn borrar(destinos: &[PathBuf]) -> Vec<PathBuf> {
+pub fn borrar(destinos: &[PathBuf], carpeta: &Path) -> Vec<PathBuf> {
     destinos
         .iter()
+        .filter(|d| dentro_de(d, carpeta))
         .flat_map(|d| archivos_de(d, &fragmentos_de(d)))
         .filter(|archivo| fs::remove_file(archivo).is_ok())
         .collect()

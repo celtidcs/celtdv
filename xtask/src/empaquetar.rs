@@ -24,14 +24,16 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use celtdv::config::{NOMBRE_ARCHIVO_CONFIGURACION, TEXTO_CONFIGURACION_POR_DEFECTO};
+use celtdv::instalador::huella::EscritorConHuella;
+use celtdv::instalador::{ModoDeComprobacion, ResultadoComprobacion};
 use celtdv::plataforma::Plataforma;
+use celtdv::rutas::CarpetasPortables;
 use celtdv::servicio::Contexto;
-use sha2::{Digest, Sha256};
 
-use crate::{carpeta_target, escritorio, licencias, Resultado};
+use crate::{carpeta_target, escritorio, licencias, EnPaso, ErrorDeTarea, Resultado};
 
 /// Nombre del programa en el paquete.
-pub const NOMBRE: &str = "celtdv";
+pub const NOMBRE: &str = celtdv::identidad::NOMBRE_TECNICO;
 
 /// Versión del programa: la del crate celtdv, que la hereda del manifiesto
 /// raíz. No se toma la de xtask.
@@ -41,8 +43,9 @@ pub const VERSION: &str = celtdv::VERSION;
 pub const CARPETA_LICENCIAS: &str = "licencias";
 
 /// Archivos de la raíz del programa que viajan en el paquete:
-/// (origen relativo a la raíz, nombre en el paquete).
-const ARCHIVOS_DEL_PROGRAMA: [(&str, &str); 2] =
+/// (origen relativo a la raíz, nombre en el paquete). `probar-paquete`
+/// comprueba que están.
+pub const ARCHIVOS_DEL_PROGRAMA: [(&str, &str); 2] =
     [("LICENSE", "LICENSE"), ("README.md", "README.md")];
 
 /// Carpeta de la documentación: se copia entera, con su mismo nombre y su
@@ -70,19 +73,40 @@ pub fn carpeta_raiz_paquete() -> String {
     format!("{NOMBRE}-{VERSION}")
 }
 
+/// Crea el paquete portable de la plataforma actual (pasos en la
+/// documentación del módulo).
+///
+/// # Errores
+/// El del primer paso que falle, con el nombre del paso.
 pub fn ejecutar(raiz: &Path) -> Resultado<()> {
-    let plataforma = Plataforma::actual().map_err(|e| e.to_string())?;
-    compilar(raiz)?;
-    let target = carpeta_target(raiz);
-    let salida = target.join("paquete");
+    let plataforma = Plataforma::actual()
+        .map_err(|e| ErrorDeTarea::nuevo(e.to_string()))
+        .en("plataforma")?;
+    compilar(raiz).en("compilar")?;
+    let salida = carpeta_target(raiz).join("paquete");
     let montaje = salida.join(carpeta_raiz_paquete());
-    borrar_carpeta(&montaje)?;
-    fs::create_dir_all(&montaje).map_err(|e| error_disco(&montaje, &e))?;
+    let ejecutable = montar(raiz, plataforma, &montaje).en("montar")?;
+    let contexto = instalar_componentes(&ejecutable).en("instalar componentes")?;
+    copiar_licencias(raiz, contexto.carpetas()).en("copiar licencias")?;
+    dejar_solo_lo_publicable(contexto.carpetas()).en("limpiar")?;
+    let paquete = salida.join(nombre_paquete(plataforma));
+    comprimir(plataforma, &montaje, &paquete).en("comprimir")?;
+    println!("paquete: {}", paquete.display());
+    println!("sha256: {}", huella(&paquete).en("huella")?);
+    Ok(())
+}
 
-    let ejecutable = nombre_ejecutable(plataforma);
+/// Monta en `montaje`, vacía, el ejecutable, la configuración por defecto,
+/// los archivos del programa, la documentación y, en Linux, la entrada de
+/// escritorio. Devuelve la ruta del ejecutable montado.
+fn montar(raiz: &Path, plataforma: Plataforma, montaje: &Path) -> Resultado<PathBuf> {
+    borrar_carpeta(montaje)?;
+    fs::create_dir_all(montaje).map_err(|e| error_disco(montaje, &e))?;
+    let nombre = nombre_ejecutable(plataforma);
+    let ejecutable = montaje.join(&nombre);
     copiar(
-        &target.join("release").join(&ejecutable),
-        &montaje.join(&ejecutable),
+        &carpeta_target(raiz).join("release").join(&nombre),
+        &ejecutable,
     )?;
     escribir(
         &montaje.join(NOMBRE_ARCHIVO_CONFIGURACION),
@@ -96,41 +120,49 @@ pub fn ejecutar(raiz: &Path) -> Resultado<()> {
         &montaje.join(CARPETA_DOCUMENTACION),
     )?;
     if plataforma == Plataforma::Linux {
-        escritorio::escribir(&montaje)?;
+        escritorio::escribir(montaje)?;
     }
+    Ok(ejecutable)
+}
 
+/// Instala yt-dlp, ffmpeg y deno junto a `ejecutable` con el instalador
+/// del programa, mostrando el avance.
+fn instalar_componentes(ejecutable: &Path) -> Resultado<Contexto> {
     let contexto =
-        Contexto::desde_ejecutable(&montaje.join(&ejecutable)).map_err(|e| e.to_string())?;
+        Contexto::desde_ejecutable(ejecutable).map_err(|e| ErrorDeTarea::nuevo(e.to_string()))?;
     let resultados = contexto
-        .comprobar_actualizaciones(true, &mut |evento| {
+        .comprobar_actualizaciones(ModoDeComprobacion::Forzada, &mut |evento| {
             println!("{}", celtdv::textos::describir_evento(&evento));
         })
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| ErrorDeTarea::nuevo(e.to_string()))?;
     for (componente, resultado) in &resultados {
         println!(
             "{}",
             celtdv::textos::describir_comprobacion(*componente, resultado)
         );
-        if let celtdv::instalador::ResultadoComprobacion::Fallida(e) = resultado {
-            return Err(e.to_string());
+        if let ResultadoComprobacion::Fallida(e) = resultado {
+            return Err(ErrorDeTarea::nuevo(e.to_string()));
         }
     }
+    Ok(contexto)
+}
+
+/// Copia las licencias fijadas de los componentes a la carpeta de datos.
+fn copiar_licencias(raiz: &Path, carpetas: &CarpetasPortables) -> Resultado<()> {
     let empaquetado = licencias::leer(licencias::TEXTO_DEL_EMPAQUETADO)?;
     licencias::copiar(
         raiz,
         &empaquetado,
-        &contexto.carpetas().datos().join(CARPETA_LICENCIAS),
-    )?;
-    dejar_solo_lo_publicable(contexto.carpetas())?;
+        &carpetas.datos().join(CARPETA_LICENCIAS),
+    )
+}
 
-    let paquete = salida.join(nombre_paquete(plataforma));
+/// Comprime el montaje: zip en Windows, tar.gz en Linux.
+fn comprimir(plataforma: Plataforma, montaje: &Path, paquete: &Path) -> Resultado<()> {
     match plataforma {
-        Plataforma::Windows => comprimir_zip(&montaje, &paquete)?,
-        Plataforma::Linux => comprimir_tar_gz(&montaje, &paquete)?,
+        Plataforma::Windows => comprimir_zip(montaje, paquete),
+        Plataforma::Linux => comprimir_tar_gz(montaje, paquete),
     }
-    println!("paquete: {}", paquete.display());
-    println!("sha256: {}", huella(&paquete)?);
-    Ok(())
 }
 
 /// Copia la documentación a la raíz del montaje, con sus subcarpetas.
@@ -158,13 +190,13 @@ fn compilar(raiz: &Path) -> Resultado<()> {
     if estado.success() {
         Ok(())
     } else {
-        Err(format!("cargo build terminó con {estado}"))
+        Err(format!("cargo build terminó con {estado}").into())
     }
 }
 
 /// Borra de la carpeta de datos lo que no se publica: cachés, temporales y
 /// registro (el programa los vuelve a crear vacíos).
-fn dejar_solo_lo_publicable(carpetas: &celtdv::rutas::CarpetasPortables) -> Resultado<()> {
+fn dejar_solo_lo_publicable(carpetas: &CarpetasPortables) -> Resultado<()> {
     for carpeta in [
         carpetas.cache_ytdlp(),
         carpetas.cache_deno(),
@@ -239,16 +271,13 @@ fn comprimir_tar_gz(montaje: &Path, paquete: &Path) -> Resultado<()> {
         .map_err(|e| error_disco(paquete, &e))
 }
 
-/// Huella sha256 de un archivo en hexadecimal.
+/// Huella sha256 de un archivo en hexadecimal, con el mismo cálculo que
+/// el instalador.
 pub fn huella(ruta: &Path) -> Resultado<String> {
     let mut archivo = File::open(ruta).map_err(|e| error_disco(ruta, &e))?;
-    let mut calculo = Sha256::new();
+    let mut calculo = EscritorConHuella::nuevo(io::sink());
     io::copy(&mut archivo, &mut calculo).map_err(|e| error_disco(ruta, &e))?;
-    Ok(calculo
-        .finalize()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect())
+    calculo.terminar().map_err(|e| error_disco(ruta, &e))
 }
 
 pub fn borrar_carpeta(carpeta: &Path) -> Resultado<()> {
@@ -261,11 +290,11 @@ pub fn borrar_carpeta(carpeta: &Path) -> Resultado<()> {
 
 fn copiar(origen: &Path, destino: &Path) -> Resultado<()> {
     fs::copy(origen, destino).map(|_| ()).map_err(|e| {
-        format!(
+        ErrorDeTarea::nuevo(format!(
             "no se pudo copiar {} a {}: {e}",
             origen.display(),
             destino.display()
-        )
+        ))
     })
 }
 
@@ -273,8 +302,8 @@ fn escribir(ruta: &Path, bytes: &[u8]) -> Resultado<()> {
     fs::write(ruta, bytes).map_err(|e| error_disco(ruta, &e))
 }
 
-pub fn error_disco(ruta: &Path, error: &io::Error) -> String {
-    format!("{}: {error}", ruta.display())
+pub fn error_disco(ruta: &Path, error: &io::Error) -> ErrorDeTarea {
+    ErrorDeTarea::disco(ruta, error)
 }
 
 #[cfg(test)]

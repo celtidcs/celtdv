@@ -9,16 +9,39 @@
 //! Opciones usadas, según https://github.com/yt-dlp/yt-dlp/blob/2026.12.06/README.md
 
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use crate::carpeta_destino::CarpetaDestino;
-use crate::errores::{Error, MotivoInvalidez, Resultado};
+pub use crate::peticion::{
+    Calidad, Formato, PeticionDescarga, Resolucion, RutasHerramientas, UrlVideo,
+};
 
-/// Plantilla de nombre de archivo de salida de yt-dlp: título y extensión
-/// (apartado «OUTPUT TEMPLATE» del README de yt-dlp). Es solo el nombre: la
-/// carpeta va aparte, en `-P`, para que un `%` de la ruta del usuario no
-/// se interprete como plantilla.
+/// Plantilla de nombre de archivo de salida de yt-dlp para el audio: título
+/// y extensión (apartado «OUTPUT TEMPLATE» del README de yt-dlp). Es solo
+/// el nombre: la carpeta va aparte, en `-P`, para que un `%` de la ruta del
+/// usuario no se interprete como plantilla.
 pub const PLANTILLA_NOMBRE_SALIDA: &str = "%(title)s.%(ext)s";
+
+/// Partes del nombre de un vídeo, «<título> [<resolución>].<extensión>»
+/// (orden del autor del 2026-12-09: cada calidad en su propio archivo, así
+/// que pedir otra resolución del mismo vídeo nunca choca con la anterior).
+const NOMBRE_VIDEO_ANTES: &str = "%(title)s [";
+const NOMBRE_VIDEO_DESPUES: &str = "].%(ext)s";
+
+/// Letra que sigue a la altura en la resolución del nombre: «1080p».
+const SUFIJO_ALTURA: &str = "p";
+
+/// Resolución del nombre cuando no se elige una exacta (mejor disponible o
+/// máximo de una lista): la que yt-dlp descarga de verdad. `height` y `fps`
+/// son campos del formato elegido («All the fields in Filtering Formats can
+/// also be used», README de yt-dlp, «OUTPUT TEMPLATE»); al juntar vídeo y
+/// audio, yt-dlp copia los del vídeo (función `_merge` de
+/// <https://github.com/yt-dlp/yt-dlp/blob/2026.12.06/yt_dlp/YoutubeDL.py>).
+/// `&{}p|audio` escribe la altura seguida de «p» o, si el formato no tiene
+/// altura porque es solo audio (un sitio de música), «audio»; `&{:.0f}|`
+/// escribe los fps sin decimales si se conocen y nada si no
+/// («Replacement» y «Default», mismo apartado del README). Sin la
+/// sustitución, yt-dlp escribiría «NA» donde falta la altura.
+const RESOLUCION_SEGUN_YT_DLP: &str = "%(height&{}p|audio)s%(fps&{:.0f}|)s";
 
 /// Signo de las plantillas de yt-dlp; doblado (`%%`) es un `%` literal
 /// (README de yt-dlp, «OUTPUT TEMPLATE»).
@@ -42,6 +65,16 @@ const CALIDAD_AUDIO_MEJOR: &str = "0";
 /// acabe en mkv. Nunca se usa `--recode-video`, que recodifica.
 pub const CONTENEDOR_VIDEO: &str = "mkv";
 
+/// Argumentos de ffmpeg para el cambio de contenedor de yt-dlp
+/// (`--postprocessor-args`, forma «NOMBRE+PROGRAMA_i:ARGUMENTOS», que los
+/// pone delante del archivo de entrada; README de yt-dlp, «Post-Processing
+/// Options»). `-fflags +genpts` genera las marcas de tiempo que faltan
+/// (https://ffmpeg.org/ffmpeg-formats.html#Format-Options): sin ellas,
+/// un avi DivX como el de archive.org BigBuckBunny_328 no se puede pasar a
+/// mkv («Can't write packet with unknown timestamp») y quedaba a medias.
+/// Solo cambia las marcas, nunca recodifica.
+const ARGUMENTOS_DEL_CAMBIO_DE_CONTENEDOR: &str = "VideoRemuxer+ffmpeg_i:-fflags +genpts";
+
 /// Selector de formato: mejor pista de vídeo más mejor audio o, si no hay
 /// pistas separadas, el mejor archivo combinado (README de yt-dlp,
 /// «FORMAT SELECTION»). No se restringe a mp4.
@@ -53,99 +86,6 @@ const PLANTILLA_RUTA_FINAL: &str = "after_move:filepath";
 
 /// Motor de JavaScript que yt-dlp usará (https://github.com/yt-dlp/yt-dlp/wiki/EJS).
 const MOTOR_JAVASCRIPT: &str = "deno";
-
-/// Esquemas aceptados en la URL del vídeo.
-const ESQUEMAS_URL_VIDEO: [&str; 2] = ["https://", "http://"];
-
-/// Resolución real de un vídeo: altura en líneas y fotogramas por segundo
-/// redondeados hacia arriba (si yt-dlp los conoce).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct Resolucion {
-    /// Altura en líneas.
-    pub alto: u32,
-    /// Fotogramas por segundo, redondeados hacia arriba.
-    pub fps: Option<u32>,
-}
-
-/// Calidad de vídeo pedida.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Calidad {
-    /// La mayor resolución real disponible, en cualquier contenedor.
-    Mejor,
-    /// Exactamente esta resolución (elegida de la lista del vídeo).
-    Exacta(Resolucion),
-    /// Como máximo esta altura (listas de reproducción: cada vídeo tiene la
-    /// suya).
-    Maxima(u32),
-}
-
-/// Qué quiere descargar el usuario.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Formato {
-    /// Vídeo con la calidad indicada, siempre en mkv y sin recodificar.
-    Video(Calidad),
-    /// Solo el audio, en mp3.
-    Audio,
-}
-
-/// URL de vídeo validada: empieza por `http://` o `https://` y no tiene
-/// espacios ni caracteres de control.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct UrlVideo(String);
-
-impl UrlVideo {
-    /// Valida la URL escrita por el usuario (se recortan los espacios de
-    /// los extremos).
-    ///
-    /// # Errores
-    /// [`Error::ValorNoValido`] con [`MotivoInvalidez::UrlVideoMalFormada`].
-    pub fn nueva(texto: &str) -> Resultado<Self> {
-        let recortada = texto.trim();
-        let con_esquema = ESQUEMAS_URL_VIDEO
-            .iter()
-            .any(|e| recortada.len() > e.len() && recortada.starts_with(e));
-        let limpia = !recortada
-            .chars()
-            .any(|c| c.is_whitespace() || c.is_control());
-        if !(con_esquema && limpia) {
-            return Err(Error::ValorNoValido {
-                campo: "url".into(),
-                valor: texto.to_string(),
-                motivo: MotivoInvalidez::UrlVideoMalFormada,
-            });
-        }
-        Ok(Self(recortada.to_string()))
-    }
-
-    /// Devuelve la URL.
-    pub fn como_texto(&self) -> &str {
-        &self.0
-    }
-}
-
-/// Rutas absolutas de las herramientas portables que necesita yt-dlp.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RutasHerramientas {
-    /// Carpeta que contiene ffmpeg y ffprobe.
-    pub carpeta_ffmpeg: PathBuf,
-    /// Binario de deno.
-    pub deno: PathBuf,
-    /// Caché de yt-dlp.
-    pub cache_ytdlp: PathBuf,
-    /// Archivo donde yt-dlp anota la ruta final de cada descarga.
-    pub archivo_rutas_finales: PathBuf,
-}
-
-/// Petición de descarga completa.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PeticionDescarga {
-    /// URL validada.
-    pub url: UrlVideo,
-    /// Carpeta donde se guarda el resultado, ya validada.
-    pub carpeta_destino: CarpetaDestino,
-    /// Formato elegido.
-    pub formato: Formato,
-}
 
 /// Comienzo de la línea con que yt-dlp anuncia cada `--print-to-file`
 /// («[info] Writing '<plantilla>' to: <archivo>», función `print_to_file`
@@ -190,16 +130,33 @@ pub fn ruta_como_plantilla_literal(ruta: &Path) -> OsString {
 /// # Devuelve
 /// La lista de argumentos, en orden, con la URL al final tras `--`.
 pub fn construir(peticion: &PeticionDescarga, herramientas: &RutasHerramientas) -> Vec<OsString> {
-    construir_con_opciones(peticion, herramientas, &[])
+    construir_con(peticion, herramientas, &[], NombreDeSalida::Titulo)
 }
 
 /// Como [`construir`], con `opciones_extra` justo antes de `--` y la URL.
-/// Las opciones las pone el código, nunca el usuario: las pruebas de
-/// integración las usan para que la descarga dure lo suficiente.
+/// Las opciones las pone el código, nunca el usuario: solo existe para las
+/// pruebas (característica `pruebas-de-red`), que alargan la descarga.
+#[cfg(any(test, feature = "pruebas-de-red"))]
 pub fn construir_con_opciones(
     peticion: &PeticionDescarga,
     herramientas: &RutasHerramientas,
     opciones_extra: &[OsString],
+) -> Vec<OsString> {
+    construir_con(
+        peticion,
+        herramientas,
+        opciones_extra,
+        NombreDeSalida::Titulo,
+    )
+}
+
+/// Construye los argumentos con `opciones_extra` (vacías en el programa) y
+/// el archivo nombrado según `nombre`.
+pub(crate) fn construir_con(
+    peticion: &PeticionDescarga,
+    herramientas: &RutasHerramientas,
+    opciones_extra: &[OsString],
+    nombre: NombreDeSalida,
 ) -> Vec<OsString> {
     let mut args = argumentos_comunes(herramientas);
     args.push("--no-playlist".into());
@@ -212,11 +169,75 @@ pub fn construir_con_opciones(
     args.push("-P".into());
     args.push(peticion.carpeta_destino.ruta().as_os_str().to_os_string());
     args.push("-o".into());
-    args.push(PLANTILLA_NOMBRE_SALIDA.into());
+    args.push(plantilla_de(peticion.formato, nombre).into());
     args.extend(opciones_extra.iter().cloned());
     args.push("--".into());
     args.push(peticion.url.como_texto().into());
     args
+}
+
+/// Cómo se nombra el archivo descargado.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NombreDeSalida {
+    /// Con el título y, en el vídeo, la resolución: el nombre de siempre.
+    Titulo,
+    /// Además con el identificador que el sitio da al vídeo, para no
+    /// confundirlo con un archivo del mismo nombre que salió de otra fuente.
+    ConIdentificador,
+}
+
+/// Lo que se añade al nombre con [`NombreDeSalida::ConIdentificador`]: el
+/// campo `id` de la plantilla de salida de yt-dlp
+/// (<https://github.com/yt-dlp/yt-dlp/blob/2026.12.06/README.md#output-template>).
+const IDENTIFICADOR_DEL_NOMBRE: &str = " [%(id)s]";
+
+/// Final de todas las plantillas: la extensión que decide yt-dlp.
+const EXTENSION_DEL_NOMBRE: &str = ".%(ext)s";
+
+/// Plantilla del nombre según `nombre`: la de [`plantilla_nombre_salida`]
+/// o la misma con el identificador justo antes de la extensión, por
+/// ejemplo «Título [abc123].mp3». Lógica pura.
+#[must_use]
+pub fn plantilla_de(formato: Formato, nombre: NombreDeSalida) -> String {
+    let plantilla = plantilla_nombre_salida(formato);
+    match (nombre, plantilla.strip_suffix(EXTENSION_DEL_NOMBRE)) {
+        (NombreDeSalida::ConIdentificador, Some(inicio)) => {
+            format!("{inicio}{IDENTIFICADOR_DEL_NOMBRE}{EXTENSION_DEL_NOMBRE}")
+        }
+        _ => plantilla,
+    }
+}
+
+/// Plantilla del nombre del archivo de salida. El audio se llama como el
+/// título; el vídeo lleva además la resolución entre corchetes: la elegida
+/// si es exacta («Título [1080p60].mkv», o «[1080p]» si no se conocen los
+/// fps) y, si no, la que yt-dlp descarga. Dos resoluciones distintas del
+/// mismo vídeo dan dos nombres distintos. Lógica pura.
+#[must_use]
+pub fn plantilla_nombre_salida(formato: Formato) -> String {
+    match formato {
+        Formato::Audio => PLANTILLA_NOMBRE_SALIDA.to_string(),
+        Formato::Video(calidad) => {
+            format!(
+                "{NOMBRE_VIDEO_ANTES}{}{NOMBRE_VIDEO_DESPUES}",
+                resolucion_del_nombre(calidad)
+            )
+        }
+    }
+}
+
+/// Resolución que va en el nombre de un vídeo de esta calidad.
+fn resolucion_del_nombre(calidad: Calidad) -> String {
+    match calidad {
+        Calidad::Exacta(Resolucion {
+            alto,
+            fps: Some(fps),
+        }) => {
+            format!("{alto}{SUFIJO_ALTURA}{fps}")
+        }
+        Calidad::Exacta(Resolucion { alto, fps: None }) => format!("{alto}{SUFIJO_ALTURA}"),
+        Calidad::Mejor | Calidad::Maxima(_) => RESOLUCION_SEGUN_YT_DLP.to_string(),
+    }
 }
 
 /// Construye los argumentos para consultar, sin descargar, la información
@@ -272,6 +293,8 @@ fn argumentos_de_formato(formato: Formato) -> Vec<OsString> {
                 CONTENEDOR_VIDEO.into(),
                 "--remux-video".into(),
                 CONTENEDOR_VIDEO.into(),
+                "--postprocessor-args".into(),
+                ARGUMENTOS_DEL_CAMBIO_DE_CONTENEDOR.into(),
             ]);
             args
         }

@@ -8,15 +8,17 @@
 //! deno no escriba en la carpeta del usuario.
 
 use std::ffi::OsString;
-use std::io::{BufRead, BufReader, Read};
+use std::io::{self, BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
+use std::time::Duration;
 
 use crate::errores::{Error, Resultado};
 use crate::estado_descarga::{Cancelable, Detenible};
 use crate::instalador::ProbadorBinarios;
+use crate::sincronizacion::bloquear;
 
 /// Variable de entorno con la que deno elige su caché
 /// (https://docs.deno.com/runtime/fundamentals/modules/#deno_dir).
@@ -40,6 +42,11 @@ pub enum LineaSalida {
     /// Línea de la salida de errores.
     Aviso(String),
 }
+
+/// Cada cuánto se mira si el proceso terminó, ya cerradas su salida y su
+/// salida de errores (normalmente ya ha terminado): poco para no retrasar
+/// el final y bastante para no ocupar el procesador.
+const INTERVALO_DE_SONDEO: Duration = Duration::from_millis(20);
 
 /// Receptor de líneas, compartido entre los dos hilos lectores.
 pub type ReceptorLineas = Arc<dyn Fn(LineaSalida) + Send + Sync>;
@@ -115,13 +122,32 @@ impl ControlProceso {
         true
     }
 
-    /// Olvida el proceso, que ya terminó.
-    fn olvidar(&self) {
-        self.bloquear().pid = None;
+    /// Espera a que `hijo` termine y lo recoge. Se recoge y se olvida su
+    /// PID bajo el mismo cerrojo que usa [`ControlProceso::detener`]: así
+    /// nunca se manda la señal a un PID ya recogido, que el sistema podría
+    /// haber dado a otro proceso.
+    fn recoger(&self, hijo: &mut Child) -> io::Result<ExitStatus> {
+        loop {
+            {
+                let mut estado = self.bloquear();
+                match hijo.try_wait() {
+                    Ok(Some(salida)) => {
+                        estado.pid = None;
+                        return Ok(salida);
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        estado.pid = None;
+                        return Err(error);
+                    }
+                }
+            }
+            thread::sleep(INTERVALO_DE_SONDEO);
+        }
     }
 
     fn bloquear(&self) -> MutexGuard<'_, EstadoControl> {
-        self.estado.lock().unwrap_or_else(PoisonError::into_inner)
+        bloquear(&self.estado)
     }
 }
 
@@ -175,16 +201,49 @@ fn ejecutar_con_pausa(
         origen,
     })?;
     tras_lanzar();
-    if !control.registrar_lanzado(hijo.id()) {
-        // Se pidió detener mientras arrancaba: nadie más lo va a matar.
-        // Los fallos se ignoran porque el proceso puede haber terminado ya;
-        // `wait` lo recoge en cualquier caso.
-        let _ = matar_arbol(hijo.id());
-        let _ = hijo.kill();
-        let _ = hijo.wait();
+    if !registrar_o_terminar(control, &mut hijo) {
         return Err(Error::Cancelada);
     }
 
+    let ultimo_error = reenviar_salida(&mut hijo, receptor);
+    let estado = control
+        .recoger(&mut hijo)
+        .map_err(|origen| Error::LanzarProceso {
+            programa: orden.programa.clone(),
+            origen,
+        })?;
+    if control.fue_cancelado() {
+        return Err(Error::Cancelada);
+    }
+    if estado.success() {
+        Ok(())
+    } else {
+        Err(Error::ProcesoFallido {
+            programa: orden.programa.clone(),
+            codigo: estado.code(),
+            ultimo_error,
+        })
+    }
+}
+
+/// Registra `hijo` en `control`. Si ya se había pedido detener, lo termina
+/// él mismo, porque nadie más lo va a matar, y devuelve `false`.
+fn registrar_o_terminar(control: &ControlProceso, hijo: &mut Child) -> bool {
+    if control.registrar_lanzado(hijo.id()) {
+        return true;
+    }
+    // Los fallos se ignoran porque el proceso puede haber terminado ya;
+    // `wait` lo recoge en cualquier caso.
+    let _ = matar_arbol(hijo.id());
+    let _ = hijo.kill();
+    let _ = hijo.wait();
+    false
+}
+
+/// Reenvía a `receptor` cada línea de la salida y de la salida de errores
+/// de `hijo`, cada una leída en su hilo, hasta que se cierren las dos.
+/// Devuelve la última línea de error de yt-dlp, si hubo alguna.
+fn reenviar_salida(hijo: &mut Child, receptor: ReceptorLineas) -> Option<String> {
     let ultimo_error: Arc<Mutex<Option<String>>> = Arc::default();
     let receptor = con_ultimo_error(receptor, Arc::clone(&ultimo_error));
     let hilo_salida = hijo
@@ -200,49 +259,27 @@ fn ejecutar_con_pausa(
         // el resultado lo decide el código de salida del proceso.
         let _ = hilo.join();
     }
-
-    let estado = hijo.wait();
-    control.olvidar();
-    let estado = estado.map_err(|origen| Error::LanzarProceso {
-        programa: orden.programa.clone(),
-        origen,
-    })?;
-    if control.fue_cancelado() {
-        return Err(Error::Cancelada);
-    }
-    if estado.success() {
-        Ok(())
-    } else {
-        Err(Error::ProcesoFallido {
-            programa: orden.programa.clone(),
-            codigo: estado.code(),
-            ultimo_error: bloquear_opcion(&ultimo_error).clone(),
-        })
-    }
+    let ultimo = bloquear(&ultimo_error).clone();
+    ultimo
 }
 
-/// Ejecuta yt-dlp y devuelve su salida estándar completa (para
-/// `--dump-single-json`).
+/// Ejecuta yt-dlp como [`ejecutar`], con el mismo `control` para
+/// detenerlo, y devuelve su salida estándar completa (para
+/// `--dump-single-json`), una línea tras otra.
 ///
 /// # Errores
-/// [`Error::LanzarProceso`] o [`Error::ProcesoFallido`]; en este último,
-/// las últimas líneas de error se anotan en el registro a través del
-/// llamador.
-pub fn consultar(orden: &OrdenYtDlp) -> Resultado<String> {
-    let salida = preparar_orden(orden)
-        .output()
-        .map_err(|origen| Error::LanzarProceso {
-            programa: orden.programa.clone(),
-            origen,
-        })?;
-    if !salida.status.success() {
-        return Err(Error::ProcesoFallido {
-            programa: orden.programa.clone(),
-            codigo: salida.status.code(),
-            ultimo_error: ultima_linea_de_error(&String::from_utf8_lossy(&salida.stderr)),
-        });
-    }
-    Ok(String::from_utf8_lossy(&salida.stdout).into_owned())
+/// Los de [`ejecutar`]: [`Error::Cancelada`] si se detuvo con `control`.
+pub fn consultar(orden: &OrdenYtDlp, control: &ControlProceso) -> Resultado<String> {
+    let salida: Arc<Mutex<Vec<String>>> = Arc::default();
+    let copia = Arc::clone(&salida);
+    let receptor: ReceptorLineas = Arc::new(move |linea| {
+        if let LineaSalida::Normal(texto) = linea {
+            bloquear(&copia).push(texto);
+        }
+    });
+    ejecutar(orden, receptor, control)?;
+    let lineas = bloquear(&salida).join("\n");
+    Ok(lineas)
 }
 
 /// Prepara la orden con el entorno portable.
@@ -261,7 +298,68 @@ fn preparar_orden(orden: &OrdenYtDlp) -> Command {
     comando
 }
 
+/// Lanza yt-dlp. Separa al servicio de los procesos reales para poder
+/// probarlo con un ejecutor simulado.
+pub trait EjecutorYtDlp {
+    /// Descarga con `orden` (ver [`ejecutar`]).
+    ///
+    /// # Errores
+    /// Los de [`ejecutar`].
+    fn ejecutar(
+        &self,
+        orden: &OrdenYtDlp,
+        receptor: ReceptorLineas,
+        control: &ControlProceso,
+    ) -> Resultado<()>;
+
+    /// Consulta con `orden` y devuelve la salida estándar (ver
+    /// [`consultar`]).
+    ///
+    /// # Errores
+    /// Los de [`consultar`].
+    fn consultar(&self, orden: &OrdenYtDlp, control: &ControlProceso) -> Resultado<String>;
+}
+
+/// Ejecutor real: lanza el proceso de yt-dlp.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct EjecutorPorProceso;
+
+impl EjecutorYtDlp for EjecutorPorProceso {
+    fn ejecutar(
+        &self,
+        orden: &OrdenYtDlp,
+        receptor: ReceptorLineas,
+        control: &ControlProceso,
+    ) -> Resultado<()> {
+        ejecutar(orden, receptor, control)
+    }
+
+    fn consultar(&self, orden: &OrdenYtDlp, control: &ControlProceso) -> Resultado<String> {
+        consultar(orden, control)
+    }
+}
+
+/// Abre carpetas en el explorador del sistema.
+pub trait AbridorDeCarpetas {
+    /// Abre `carpeta`.
+    ///
+    /// # Errores
+    /// Los de [`abrir_carpeta`].
+    fn abrir(&self, carpeta: &Path) -> Resultado<()>;
+}
+
+/// Abridor real (ver [`abrir_carpeta`]).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct AbridorDelSistema;
+
+impl AbridorDeCarpetas for AbridorDelSistema {
+    fn abrir(&self, carpeta: &Path) -> Resultado<()> {
+        abrir_carpeta(carpeta)
+    }
+}
+
 /// Probador real: ejecuta el binario y comprueba que termina bien.
+#[derive(Debug, Clone, Copy, Default)]
 pub struct ProbadorPorProceso;
 
 impl ProbadorBinarios for ProbadorPorProceso {
@@ -396,10 +494,19 @@ fn matar_arbol(pid: u32) -> Resultado<()> {
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     ocultar_consola(&mut comando);
-    comando
-        .status()
-        .map(|_| ())
-        .map_err(|origen| Error::LanzarProceso { programa, origen })
+    let salida = comando.status().map_err(|origen| Error::LanzarProceso {
+        programa: programa.clone(),
+        origen,
+    })?;
+    if salida.success() {
+        Ok(())
+    } else {
+        Err(Error::ProcesoFallido {
+            programa,
+            codigo: salida.code(),
+            ultimo_error: None,
+        })
+    }
 }
 
 /// Termina el grupo de procesos de yt-dlp (yt-dlp y sus hijos) con SIGTERM.
@@ -466,17 +573,11 @@ fn con_ultimo_error(
     Arc::new(move |linea: LineaSalida| {
         if let LineaSalida::Aviso(texto) = &linea {
             if let Some(error) = linea_de_error(texto) {
-                *bloquear_opcion(&ultimo_error) = Some(error);
+                *bloquear(&ultimo_error) = Some(error);
             }
         }
         receptor(linea);
     })
-}
-
-/// Toma el cerrojo aunque otro hilo haya entrado en pánico con él: solo
-/// guarda un texto, que sigue siendo válido.
-fn bloquear_opcion(cerrojo: &Mutex<Option<String>>) -> MutexGuard<'_, Option<String>> {
-    cerrojo.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Lee `fuente` línea a línea en un hilo y entrega cada línea envuelta con
